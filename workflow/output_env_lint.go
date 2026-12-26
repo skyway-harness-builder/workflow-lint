@@ -10,7 +10,11 @@ import (
 
 const codePromptOutputEnv = "SKY-WF-119"
 
-var outputEnvRe = regexp.MustCompile(`\bSKY_OUTPUT_(\w+)`)
+var (
+	outputEnvRe = regexp.MustCompile(`\bSKY_OUTPUT_(\w+)`)
+	// What skyway reads as a JSON field path when it follows $<id>.output.
+	fieldPathRe = regexp.MustCompile(`^\.([\w-]+)`)
+)
 
 // modelField is one text of a workflow that skyway sends to a model.
 type modelField struct {
@@ -34,12 +38,12 @@ func lintOutputEnvInPrompts(wf *Workflow) []Diagnostic {
 	var diags []Diagnostic
 	if h := wf.Hooks.PreToolUse; h != nil {
 		fields := []modelField{{name: "hooks.pre_tool_use.inject", text: h.Inject}}
-		diags = outputEnvFindings("workflow", "a node prompt", fields, ids)
+		diags = outputEnvFindings("workflow", "a node prompt", &Node{}, fields, ids)
 	}
 	for i := range wf.Nodes {
 		n := &wf.Nodes[i]
 		fields, elsewhere := modelFields(n)
-		diags = append(diags, outputEnvFindings(fmt.Sprintf("node %q", n.ID), elsewhere, fields, ids)...)
+		diags = append(diags, outputEnvFindings(fmt.Sprintf("node %q", n.ID), elsewhere, n, fields, ids)...)
 	}
 	return diags
 }
@@ -57,12 +61,21 @@ func modelFields(n *Node) (fields []modelField, elsewhere string) {
 	if n.OutputFormat != nil {
 		format = modelField{name: "output_format", text: fmt.Sprint(n.OutputFormat)}
 	}
+	// runner = "skylence" passes the prompt and nothing else. Spawn and council
+	// workers do not inherit it, so it changes nothing for them.
+	promptOnly := n.Runner == "skylence" && n.Spawn == nil && n.Council == nil
+	if promptOnly {
+		system, format = modelField{}, modelField{}
+	}
 	workers := func(list string, ws []SpawnWorker) {
 		for _, w := range ws {
 			fields = append(fields, modelField{name: fmt.Sprintf("%s[%s].prompt", list, w.ID), text: w.Prompt, expanded: true})
 		}
 	}
 	hooks := func() {
+		if promptOnly {
+			return
+		}
 		for _, event := range slices.Sorted(maps.Keys(n.Hooks)) {
 			for _, h := range n.Hooks[event] {
 				fields = append(fields, modelField{name: "hooks." + event, text: h.Response})
@@ -96,15 +109,22 @@ func modelFields(n *Node) (fields []modelField, elsewhere string) {
 }
 
 // outputEnvFindings returns one warning per variable that names a node, across
-// all the fields of one subject.
-func outputEnvFindings(subject, elsewhere string, fields []modelField, ids map[string][]string) []Diagnostic {
+// all the fields of one subject. self is the node holding the fields.
+func outputEnvFindings(subject, elsewhere string, self *Node, fields []modelField, ids map[string][]string) []Diagnostic {
 	var suffixes []string
 	found := map[string][]string{}   // suffix -> fields holding it
 	literal := map[string][]string{} // those where $<id>.output does not expand
+	dotted := map[string]string{}    // word a replaced reference would read as a JSON field
 	for _, f := range fields {
-		for _, m := range outputEnvRe.FindAllStringSubmatch(f.text, -1) {
-			suffix := m[1]
-			if ids[suffix] == nil || slices.Contains(found[suffix], f.name) {
+		for _, m := range outputEnvRe.FindAllStringSubmatchIndex(f.text, -1) {
+			suffix := f.text[m[2]:m[3]]
+			if ids[suffix] == nil {
+				continue
+			}
+			if f.expanded && dotted[suffix] == "" {
+				dotted[suffix] = fieldAfter(f.text[:m[0]], f.text[m[1]:])
+			}
+			if slices.Contains(found[suffix], f.name) {
 				continue
 			}
 			if found[suffix] == nil {
@@ -119,14 +139,32 @@ func outputEnvFindings(subject, elsewhere string, fields []modelField, ids map[s
 
 	var diags []Diagnostic
 	for _, suffix := range suffixes {
-		refs := make([]string, len(ids[suffix]))
-		for i, id := range ids[suffix] {
-			refs[i] = "$" + id + ".output"
+		var refs []string
+		for _, id := range ids[suffix] {
+			if id != self.ID {
+				refs = append(refs, "$"+id+".output")
+			}
 		}
-		fix := "use " + strings.Join(refs, " or ")
-		if l := literal[suffix]; l != nil {
+		ownLoop := refs == nil && self.Loop != nil
+		if ownLoop {
+			refs = []string{"$_loop.output"}
+		}
+		ref := strings.Join(refs, " or ")
+		var fix string
+		switch l := literal[suffix]; {
+		case refs == nil:
+			fix = "a node has no output of its own yet"
+		case l != nil:
 			fix = fmt.Sprintf("skyway does not expand $<id>.output in %s, so put %s in %s",
-				strings.Join(l, ", "), strings.Join(refs, " or "), elsewhere)
+				strings.Join(l, ", "), ref, elsewhere)
+		default:
+			fix = "use " + ref
+		}
+		if ownLoop {
+			fix += "; $_loop.output holds the previous iteration and stays literal on the first"
+		}
+		if w := dotted[suffix]; w != "" && refs != nil {
+			fix += fmt.Sprintf("; %s.%s is read as JSON field %q and stays literal, so do not follow the reference directly with a dot and a word", refs[0], w, w)
 		}
 		diags = append(diags, Diagnostic{
 			Code:     codePromptOutputEnv,
@@ -136,4 +174,16 @@ func outputEnvFindings(subject, elsewhere string, fields []modelField, ids map[s
 		})
 	}
 	return diags
+}
+
+// fieldAfter returns the word that would follow $<id>.output once the variable
+// between before and after is replaced by it, or "".
+func fieldAfter(before, after string) string {
+	if strings.HasSuffix(before, "${") {
+		after = strings.TrimPrefix(after, "}")
+	}
+	if m := fieldPathRe.FindStringSubmatch(after); m != nil {
+		return m[1]
+	}
+	return ""
 }

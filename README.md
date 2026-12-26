@@ -102,7 +102,10 @@ Both read curl's own option syntax: bundled short flags count (`-fsS`, `-sSf`,
   reads the name, never the output. Write `$id.output` in a node, worker or
   member prompt. skyway does not expand it in `system_prompt`,
   `spawn.continue_prompt`, `council.synthesis`, hook text or `output_format`.
-  Command files are not checked.
+  The named node must be upstream (`depends_on`), or the reference can stay
+  literal. Do not follow it directly with a dot and a word: `$id.output.md`
+  reads `md` as a JSON field. With `runner = "skylence"` a node passes only its
+  prompt. Command files are not checked.
 
 ### Code allocation
 
