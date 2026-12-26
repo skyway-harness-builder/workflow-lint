@@ -205,6 +205,11 @@ func TestExpandPatterns_toolErrors(t *testing.T) {
 		{"**/a*[/*.sky", "a.sky"},
 		// A valid segment whose tail, cut after "**", is not.
 		{"[**[]", "a.sky"},
+		// The same without "**", where filepath.Glob does the matching.
+		{"z*[", "a.sky"},
+		{"z*[/*.sky", "a.sky"},
+		// Only the text before "**" is bad; the cut tail is fine.
+		{"[/a**", "a.sky"},
 	} {
 		if files, err := expandPatterns(patterns); err == nil {
 			t.Errorf("expandPatterns(%q) = %q, want an error", patterns, files)
