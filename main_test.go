@@ -254,3 +254,27 @@ func TestExpandPatterns_walkRoot(t *testing.T) {
 		{[]string{"alias/sub/**/*.sky"}, []string{"alias/sub/a.sky"}},
 	})
 }
+
+// A warning-only finding (SKY-WF-119) leaves the exit code at 0.
+func TestRun_promptOutputEnvWarningExitsZero(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "workflow.sky")
+	src := "⊕meta⊕\nname = \"env\"\n⊕⊕\n\n§scan§\nbash = \"echo hi\"\n§§\n\n§r§\n§§\n\n∆r∆\n$SKY_OUTPUT_SCAN\n∆∆\n"
+	if err := os.WriteFile(file, []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := os.CreateTemp(t.TempDir(), "stdout")
+	if err != nil {
+		t.Fatal(err)
+	}
+	orig := os.Stdout
+	os.Stdout = out
+	code := run([]string{file})
+	os.Stdout = orig
+	got, err := os.ReadFile(out.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code != 0 || !strings.Contains(string(got), "SKY-WF-119") {
+		t.Errorf("exit = %d, output = %q; want 0 with SKY-WF-119", code, got)
+	}
+}

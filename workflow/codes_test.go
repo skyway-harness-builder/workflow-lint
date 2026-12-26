@@ -20,6 +20,7 @@ func TestLocalCodesDoNotCollideWithSkyerr(t *testing.T) {
 		string(CodeRunnerInvalid),
 		codeCurlMissingFail, codeCurlMissingMaxTime, codeRetryOnSink, codePreferHTTPNode,
 		codeThinkingRejected, codeHooksNeedLoose, codeUIFrontmatterInvalid,
+		codePromptOutputEnv,
 	}
 	seen := map[string]bool{}
 	for _, code := range local {

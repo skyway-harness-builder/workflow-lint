@@ -94,10 +94,23 @@ Both read curl's own option syntax: bundled short flags count (`-fsS`, `-sSf`,
   an unresolved reference as literal text, so the condition compares the text
   `$id.output` instead of the node's output. Usually a typo in the node id.
 
+### `SKY_OUTPUT_<ID>` in prompts
+
+- `SKY-WF-119` — `SKY_OUTPUT_<ID>`, bare, `$…` or `${…}`, in text a model
+  receives, where `<ID>` is a node of the workflow (upper case, `-` as `_`)
+  (warning). skyway sets these variables for bash and script only, so the model
+  reads the name, never the output. Write `$id.output` in a node, worker or
+  member prompt. skyway does not expand it in `system_prompt`,
+  `spawn.continue_prompt`, `council.synthesis`, hook text or `output_format`.
+  The named node must be upstream (`depends_on`), or the reference can stay
+  literal. Do not follow it directly with a dot and a word: `$id.output.md`
+  reads `md` as a JSON field. With `runner = "skylence"` a node passes only its
+  prompt. Command files are not checked.
+
 ### Code allocation
 
 `SKY-WF-*` codes here are allocated in sequence; the next free one is
-`SKY-WF-119`. `SKY-WF-200`–`SKY-WF-299` are reserved for checks `skyway lint`
+`SKY-WF-120`. `SKY-WF-200`–`SKY-WF-299` are reserved for checks `skyway lint`
 runs itself (its concurrency checks are `SKY-WF-201`–`203`), so do not
 allocate in that block. Codes registered in `skyerr` (`skyerr.LintCodes`) are
 taken too; `TestLocalCodesDoNotCollideWithSkyerr` checks this repo's own codes
