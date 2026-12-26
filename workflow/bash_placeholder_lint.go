@@ -97,11 +97,14 @@ func lintShellPlaceholders(wf *Workflow, wfPath string) []Diagnostic {
 }
 
 // maskShellComments blanks the comments of a bash script, so that a {{name}}
-// written in one stays quiet. Text past a syntax error the parser cannot
-// recover from is left as it is.
+// written in one stays quiet. It parses only a script that holds a {{name}}.
+// Comments after a syntax error are left as they are.
 func maskShellComments(script string) string {
-	parser := syntax.NewParser(syntax.Variant(syntax.LangBash), syntax.KeepComments(true), syntax.RecoverErrors(10))
-	file, _ := parser.Parse(strings.NewReader(script), "")
+	if !placeholderRe.MatchString(script) {
+		return script
+	}
+	// A syntax error only shortens the tree, so the mask stops there.
+	file, _ := parseBash(script, "", syntax.KeepComments(true))
 	out := []byte(script)
 	syntax.Walk(file, func(node syntax.Node) bool {
 		if c, ok := node.(*syntax.Comment); ok {

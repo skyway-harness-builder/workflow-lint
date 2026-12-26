@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -27,4 +28,50 @@ func TestValidateBrokenBashFileDoesNotPanic(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Every place lint parses bash, with and without a {{name}} that makes the
+// SKY-WF-120 rule parse the text too.
+func TestLintBrokenBashDoesNotPanic(t *testing.T) {
+	for name, script := range brokenShells {
+		for variant, text := range map[string]string{"plain": script, "placeholder": "echo {{kw}}\n" + script} {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "f.sh"), []byte(text+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			quoted, err := json.Marshal(text)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for place, config := range map[string]string{
+				"bash":            "bash = " + string(quoted),
+				"loop.until.bash": "loop.until.bash = " + string(quoted) + "\nbash = \"true\"",
+				"bash_file":       `bash_file = "./f.sh"`,
+			} {
+				t.Run(name+"/"+variant+"/"+place, func(t *testing.T) {
+					got := lintShell(t, filepath.Join(dir, "wf.sky"), "params.kw.type = \"string\"\n", envNode("r", config, ""))
+					if want := map[string]int{"plain": 0, "placeholder": 1}[variant]; len(got) != want {
+						t.Errorf("got %+v, want %d SKY-WF-120", got, want)
+					}
+				})
+			}
+		}
+	}
+}
+
+// FuzzBashText only asserts that no bash text panics the parse or the walk.
+func FuzzBashText(f *testing.F) {
+	for _, script := range brokenShells {
+		f.Add(script)
+	}
+	f.Add("")
+	f.Add("echo ok # note\n")
+	f.Add("if true; then\n  cat <<'EOF'\n# x\nEOF\nfi\n")
+	f.Add("case $x in a) ;; esac; y=$((1 + 2)); z=$(echo \"${x#y}\")\n")
+
+	f.Fuzz(func(t *testing.T, s string) {
+		mvdanSyntaxDiags("n", s)
+		maskShellComments("{{x}}\n" + s)
+		maskShellComments(s + "{{x}}")
+	})
 }
