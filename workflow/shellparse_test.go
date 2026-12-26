@@ -35,6 +35,30 @@ func TestValidateBrokenBashFileDoesNotPanic(t *testing.T) {
 	}
 }
 
+func TestValidateBashFileSyntaxMessage(t *testing.T) {
+	for name, tt := range map[string]struct{ script, want string }{
+		"names the line":   {script: "echo ok\nif true; then\n", want: `node "r": bash syntax error at line 2: `},
+		"bash-only syntax": {script: "a=(1 2)\necho \"${a[@]}\"\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "f.sh"), []byte(tt.script), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			diags := ValidateBashFile(&Workflow{Nodes: []Node{{ID: "r", BashFile: "f.sh"}}}, filepath.Join(dir, "wf.sky"))
+			var got []string
+			for _, d := range diags {
+				if strings.Contains(d.Message, "bash syntax error") {
+					got = append(got, d.Message)
+				}
+			}
+			if tt.want == "" && len(got) != 0 || tt.want != "" && (len(got) != 1 || !strings.HasPrefix(got[0], tt.want)) {
+				t.Errorf("got %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 // Every place lint parses bash, with and without a {{name}} that makes the
 // SKY-WF-120 rule parse the text too.
 func TestLintBrokenBashDoesNotPanic(t *testing.T) {

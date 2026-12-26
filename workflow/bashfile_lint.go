@@ -84,7 +84,7 @@ func mvdanSyntaxDiags(nodeID, script string) []Diagnostic {
 		return nil
 	}
 	msg := fmt.Sprintf("node %q: bash syntax error: %s", nodeID, err.Error())
-	var pe *syntax.ParseError
+	var pe syntax.ParseError
 	if errors.As(err, &pe) {
 		msg = fmt.Sprintf("node %q: bash syntax error at line %d: %s", nodeID, pe.Pos.Line(), pe.Text)
 	}
