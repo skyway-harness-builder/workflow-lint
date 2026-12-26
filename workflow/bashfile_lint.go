@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 
 	"mvdan.cc/sh/v3/syntax"
 )
@@ -78,39 +77,18 @@ func ValidateBashFile(wf *Workflow, wfPath string) []Diagnostic {
 }
 
 // mvdanSyntaxDiags parses script (bash source text) with mvdan.cc/sh and returns
-// SKY-WF-101 diagnostics for any parse errors found.
+// a SKY-WF-101 diagnostic for its first parse error.
 func mvdanSyntaxDiags(nodeID, script string) []Diagnostic {
-	parser := syntax.NewParser(syntax.Variant(syntax.LangBash), syntax.RecoverErrors(10))
-	_, err := parser.Parse(strings.NewReader(script), nodeID+".sh")
+	_, err := parseBash(script, nodeID+".sh")
 	if err == nil {
 		return nil
 	}
-
-	var errs []error
-	if multi, ok := err.(interface{ Unwrap() []error }); ok {
-		errs = multi.Unwrap()
-	} else {
-		errs = []error{err}
+	msg := fmt.Sprintf("node %q: bash syntax error: %s", nodeID, err.Error())
+	var pe *syntax.ParseError
+	if errors.As(err, &pe) {
+		msg = fmt.Sprintf("node %q: bash syntax error at line %d: %s", nodeID, pe.Pos.Line(), pe.Text)
 	}
-
-	var diags []Diagnostic
-	for _, e := range errs {
-		var pe *syntax.ParseError
-		if errors.As(e, &pe) {
-			diags = append(diags, Diagnostic{
-				Code:     "SKY-WF-101",
-				Severity: "warning",
-				Message:  fmt.Sprintf("node %q: bash syntax error at line %d: %s", nodeID, pe.Pos.Line(), pe.Text),
-			})
-		} else {
-			diags = append(diags, Diagnostic{
-				Code:     "SKY-WF-101",
-				Severity: "warning",
-				Message:  fmt.Sprintf("node %q: bash syntax error: %s", nodeID, e.Error()),
-			})
-		}
-	}
-	return diags
+	return []Diagnostic{{Code: "SKY-WF-101", Severity: "warning", Message: msg}}
 }
 
 // shellcheckDiags runs shellcheck on scriptPath and converts findings into
