@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -86,4 +87,165 @@ func TestExpandPatterns_doublestar_withPrefix(t *testing.T) {
 	if len(files) != 2 {
 		t.Fatalf("got %d files, want 2: %v", len(files), files)
 	}
+}
+
+// chdirTree creates the files under a temp dir, makes it the working directory,
+// and returns it.
+func chdirTree(t *testing.T, files ...string) string {
+	t.Helper()
+	tmp := t.TempDir()
+	for _, rel := range files {
+		full := filepath.Join(tmp, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Chdir(tmp)
+	return tmp
+}
+
+type expandCase struct {
+	patterns []string
+	want     []string // slash-separated, sorted
+}
+
+func checkExpand(t *testing.T, cases []expandCase) {
+	t.Helper()
+	for _, c := range cases {
+		t.Run(strings.Join(c.patterns, " "), func(t *testing.T) {
+			files, err := expandPatterns(c.patterns)
+			if err != nil {
+				t.Fatalf("expandPatterns: %v", err)
+			}
+			var got []string
+			for _, f := range files {
+				got = append(got, filepath.ToSlash(f))
+			}
+			slices.Sort(got)
+			if !slices.Equal(got, c.want) {
+				t.Errorf("got %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+// The shapes of workflow-lint#46.
+func TestExpandPatterns_doublestarAnyPosition(t *testing.T) {
+	chdirTree(t,
+		"workflows/root.sky",
+		"a/b/workflows/deep.sky",
+		"a/b/workflows/sub/below.sky",
+		"repos/stray.sky",
+		"repos/r1/one.sky",
+		"repos/r1/x/y/two.sky",
+		"c/top.sky",
+		"c/y/zero.sky",
+		"c/d/e/y/far.sky",
+		"c/d/y/z/below.sky",
+	)
+	checkExpand(t, []expandCase{
+		{[]string{"**/workflows/*.sky"}, []string{"a/b/workflows/deep.sky", "workflows/root.sky"}},
+		{[]string{"repos/*/**/*.sky"}, []string{"repos/r1/one.sky", "repos/r1/x/y/two.sky"}},
+		{[]string{"c/**/y/*.sky"}, []string{"c/d/e/y/far.sky", "c/y/zero.sky"}},
+		{[]string{"c/**/nope/**/*.sky"}, nil},
+		{[]string{"**/b/**/sub/*.sky"}, []string{"a/b/workflows/sub/below.sky"}},
+		{[]string{"c/**/d/**/y/**/*.sky"}, []string{"c/d/e/y/far.sky", "c/d/y/z/below.sky"}},
+		{[]string{"c/**/**/top.sky"}, []string{"c/top.sky"}},
+		{[]string{"c/**/y/**"}, []string{"c/d/e/y/far.sky", "c/d/y/z/below.sky", "c/y/zero.sky"}},
+	})
+}
+
+// Shapes that already worked, and "**" inside a longer segment.
+func TestExpandPatterns_unchanged(t *testing.T) {
+	tmp := chdirTree(t,
+		"top.sky",
+		".sky/w.sky",
+		".sky/n/deep.sky",
+		"dir/a.sky",
+		"dir/sub/b.txt",
+		"a/x.sky",
+		"a/.sky",
+	)
+	abs := filepath.ToSlash(tmp)
+	all := []string{".sky/n/deep.sky", ".sky/w.sky", "a/.sky", "a/x.sky", "dir/a.sky", "top.sky"}
+	under := []string{"dir/a.sky", "dir/sub/b.txt"}
+	checkExpand(t, []expandCase{
+		{[]string{"**/*.sky"}, all},
+		{[]string{"./**/*.sky"}, all},
+		{[]string{"**//*.sky"}, all},
+		{[]string{".sky/**/*.sky"}, []string{".sky/n/deep.sky", ".sky/w.sky"}},
+		{[]string{"dir/**"}, under},
+		{[]string{"dir/**/"}, under},
+		{[]string{abs + "/dir/**/*.sky"}, []string{abs + "/dir/a.sky"}},
+		{[]string{"dir/*.sky"}, []string{"dir/a.sky"}},
+		{[]string{"top.sky"}, []string{"top.sky"}},
+		{[]string{"top.sky/**/*.sky"}, []string{"top.sky"}},
+		{[]string{"nope/**/*.sky", "top.sky"}, []string{"top.sky"}},
+		{[]string{"dir/*.sky", "dir/**/*.sky"}, []string{"dir/a.sky"}},
+
+		// Not doublestars: the walk root is the text before the first "**" and
+		// base names are matched against the text after the last one.
+		{[]string{"**.sky"}, []string{"a/.sky"}},
+		{[]string{"dir**"}, under},
+		{[]string{"a/**.sky"}, []string{"a/.sky"}},
+	})
+}
+
+func TestExpandPatterns_toolErrors(t *testing.T) {
+	chdirTree(t, "a.sky")
+	for _, patterns := range [][]string{
+		{"missing.sky"},
+		{"**/["},
+		{"nope/**/[/*.sky"},
+		// Malformed past the point where filepath.Match stops reading.
+		{"**/a*[", "a.sky"},
+		{"**/a*[/*.sky", "a.sky"},
+		// A valid segment whose tail, cut after "**", is not.
+		{"[**[]", "a.sky"},
+	} {
+		if files, err := expandPatterns(patterns); err == nil {
+			t.Errorf("expandPatterns(%q) = %q, want an error", patterns, files)
+		}
+	}
+}
+
+// What a segment before or after "**" means.
+func TestExpandPatterns_segments(t *testing.T) {
+	chdirTree(t,
+		"app[1]/b.sky",
+		"a-b/c.sky",
+		"repos/README.md",
+		"repos/r1/x.sky",
+	)
+	cases := []expandCase{
+		{[]string{"app[[]1]/**/*.sky"}, []string{"app[1]/b.sky"}},
+		{[]string{"repos/*/**"}, []string{"repos/r1/x.sky"}},
+		{[]string{"repos/**/./*.sky"}, []string{"repos/r1/x.sky"}},
+	}
+	if filepath.Separator != '\\' { // elsewhere a backslash escapes
+		cases = append(cases,
+			expandCase{[]string{`app\[1]/**/*.sky`}, []string{"app[1]/b.sky"}},
+			expandCase{[]string{`a\-b/**/*.sky`}, []string{"a-b/c.sky"}},
+		)
+	}
+	checkExpand(t, cases)
+}
+
+// The fixed leading directories are the walk root.
+func TestExpandPatterns_walkRoot(t *testing.T) {
+	chdirTree(t, "workflows/sub/a.sky", "other/b.sky")
+	checkExpand(t, []expandCase{
+		{[]string{"workflows/**/*.sky"}, []string{"workflows/sub/a.sky"}},
+	})
+
+	// A walk from higher up would not follow this symlink.
+	if err := os.Symlink("workflows", "alias"); err != nil {
+		t.Skipf("symlink: %v", err)
+	}
+	checkExpand(t, []expandCase{
+		{[]string{"alias/sub/**/*.sky"}, []string{"alias/sub/a.sky"}},
+	})
 }
