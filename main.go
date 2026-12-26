@@ -19,6 +19,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/skyway-harness-builder/workflow-lint/lintfmt"
@@ -174,45 +175,89 @@ func expandPatterns(patterns []string) ([]string, error) {
 	return files, nil
 }
 
-// walkDoublestar handles glob patterns containing "**" by walking the
-// directory tree. It resolves the root as everything before the first "**"
-// and matches each regular file's base name against the tail pattern
-// (everything after the last "**" separator). This covers the common CI
-// patterns: "**/*.sky", "meta/**/*.sky", ".sky/**/*.sky".
+// walkDoublestar expands a pattern containing "**". A "**" that is a whole path
+// segment matches zero or more directories, anywhere in the pattern and any
+// number of times, and the other segments follow filepath.Match. Inside a longer
+// segment ("**.sky", "a**") it is not a doublestar: a pattern with no whole "**"
+// segment walks the text before the first "**" and matches base names against
+// the text after the last one.
 func walkDoublestar(pattern string) ([]string, error) {
-	// Root: clean path before the first **
-	idx := strings.Index(pattern, "**")
-	rootRaw := pattern[:idx]
-	root := filepath.Clean(rootRaw)
-	if root == "" || root == "." {
-		root = "."
+	// prefix is the walk root, want is what paths below it must match.
+	var prefix string
+	var want []string
+	if segs := strings.Split(filepath.ToSlash(pattern), "/"); slices.Contains(segs, "**") {
+		meta := slices.IndexFunc(segs, containsGlob)
+		prefix = strings.Join(segs[:meta], "/")
+		if meta > 0 {
+			prefix += "/"
+		}
+		want = slices.DeleteFunc(segs[meta:], func(s string) bool { return s == "" || s == "." })
+	} else {
+		prefix = pattern[:strings.Index(pattern, "**")]
+		tail := pattern[strings.LastIndex(pattern, "**")+2:]
+		tail = strings.TrimPrefix(tail, "/")
+		tail = strings.TrimPrefix(tail, string(filepath.Separator))
+		want = []string{"**"}
+		if tail != "" {
+			want = append(want, tail)
+		}
+	}
+	for _, s := range want {
+		if _, err := filepath.Match(s, ""); err != nil {
+			return nil, err
+		}
 	}
 
-	// Tail: the file-level pattern after the last **
-	lastIdx := strings.LastIndex(pattern, "**")
-	tail := pattern[lastIdx+2:]
-	tail = strings.TrimPrefix(tail, "/")
-	tail = strings.TrimPrefix(tail, string(filepath.Separator))
-
+	root := filepath.Clean(prefix)
 	var matches []string
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil || d.IsDir() {
 			return nil
 		}
-		if tail == "" {
-			matches = append(matches, path)
-			return nil
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
 		}
-		ok, merr := filepath.Match(tail, filepath.Base(path))
-		if merr != nil {
-			return merr
+		if rel == "." {
+			rel = d.Name() // the root is itself a file
 		}
-		if ok {
+		if matchSegments(want, strings.Split(filepath.ToSlash(rel), "/")) {
 			matches = append(matches, path)
 		}
 		return nil
 	})
 	return matches, err
+}
+
+// matchSegments reports whether the path segments in name match pat, where a
+// "**" element of pat stands for any number of segments, none included.
+func matchSegments(pat, name []string) bool {
+	p, n := 0, 0
+	star, resume := -1, 0 // the last "**" in pat, and where in name it ends
+	for n < len(name) {
+		if p < len(pat) && pat[p] == "**" {
+			star, resume = p, n
+			p++
+			continue
+		}
+		if p < len(pat) {
+			// The error is always nil: walkDoublestar validated pat.
+			if ok, _ := filepath.Match(pat[p], name[n]); ok {
+				p++
+				n++
+				continue
+			}
+		}
+		if star < 0 {
+			return false
+		}
+		resume++
+		p, n = star+1, resume
+	}
+	for p < len(pat) && pat[p] == "**" {
+		p++
+	}
+	return p == len(pat)
 }
 
 func containsGlob(s string) bool {

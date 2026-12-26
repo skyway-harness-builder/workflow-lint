@@ -16,6 +16,8 @@ go install github.com/skyway-harness-builder/workflow-lint@latest
 workflow-lint [--format text|json|sarif] [--repo-root <path>] <file|glob>...
 ```
 
+In a pattern, `**` as a whole path segment matches zero or more directories, anywhere and any number of times (`repos/*/**/*.sky`, `**/workflows/*.sky`). Quote such patterns so your shell passes them through unexpanded.
+
 **Exit codes:** `0` = no problems (or warnings only), `1` = blocking problems found, `2` = tool error.
 
 ### `bash_file` nodes
