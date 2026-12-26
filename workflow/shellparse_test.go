@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -23,8 +25,11 @@ func TestValidateBrokenBashFileDoesNotPanic(t *testing.T) {
 				t.Fatal(err)
 			}
 			diags := ValidateBashFile(&Workflow{Nodes: []Node{{ID: "r", BashFile: "f.sh"}}}, filepath.Join(dir, "wf.sky"))
-			if !hasCode(diags, "SKY-WF-101") {
-				t.Errorf("want SKY-WF-101, got %+v", diags)
+			// shellcheck, when installed, adds SKY-WF-101 findings of its own.
+			if !slices.ContainsFunc(diags, func(d Diagnostic) bool {
+				return d.Code == "SKY-WF-101" && strings.Contains(d.Message, "bash syntax error")
+			}) {
+				t.Errorf("want a SKY-WF-101 syntax error, got %+v", diags)
 			}
 		})
 	}
