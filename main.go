@@ -151,7 +151,7 @@ func expandPatterns(patterns []string) ([]string, error) {
 		)
 		if strings.Contains(p, "**") {
 			matches, err = walkDoublestar(p)
-		} else {
+		} else if err = checkSegments(strings.Split(filepath.ToSlash(p), "/")); err == nil {
 			matches, err = filepath.Glob(p)
 		}
 		if err != nil {
@@ -174,6 +174,17 @@ func expandPatterns(patterns []string) ([]string, error) {
 		}
 	}
 	return files, nil
+}
+
+// checkSegments reports a malformed pattern segment. path.Match reads a bad
+// pattern to its end; filepath.Match and filepath.Glob can stop at a mismatch.
+func checkSegments(segs []string) error {
+	for _, s := range segs {
+		if _, err := path.Match(filepath.ToSlash(s), ""); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // walkDoublestar expands a pattern containing "**". A "**" that is a whole path
@@ -207,12 +218,9 @@ func walkDoublestar(pattern string) ([]string, error) {
 			want = append(want, tail)
 		}
 	}
-	// want is checked too because the tail above may cut a segment. path.Match
-	// reads a bad pattern to its end; filepath.Match can stop at a mismatch.
-	for _, s := range slices.Concat(segs, want) {
-		if _, err := path.Match(filepath.ToSlash(s), ""); err != nil {
-			return nil, err
-		}
+	// want is checked too because the tail above may cut a segment.
+	if err := checkSegments(slices.Concat(segs, want)); err != nil {
+		return nil, err
 	}
 
 	root := filepath.Clean(prefix)
