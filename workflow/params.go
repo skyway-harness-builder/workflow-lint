@@ -282,7 +282,7 @@ func workflowLintCodes() []skyerr.LintCode {
 		{Code: string(CodeInvokeParamMissing), Description: "invoke.vars do not satisfy target workflow params"},
 		{Code: string(CodeInvokeParamType), Description: "invoke.vars value does not match target workflow param type"},
 		{Code: string(CodeRunnerInvalid), Description: "node.runner has an unsupported value (valid: claude, skylence)"},
-		{Code: codePromptOutputEnv, Description: "SKY_OUTPUT_<ID> in text a model receives stays literal (use $<id>.output)"},
+		{Code: codePromptOutputEnv, Description: "SKY_OUTPUT_<ID> in a prompt or a field skyway resolves or shows itself stays literal"},
 	} {
 		if !seen[c.Code] {
 			codes = append(codes, c)

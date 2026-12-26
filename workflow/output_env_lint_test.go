@@ -51,7 +51,12 @@ func TestLintOutputEnvInPrompts(t *testing.T) {
 		{name: "script", nodes: envNode("r", `script = {"runtime": "bun"}`, "console.log(process.env.SKY_OUTPUT_SCAN)")},
 		{name: "foreach script", nodes: envNode("r", "foreach.items = [\"a\"]\nscript = {\"runtime\": \"bun\"}\nsystem_prompt = \"$SKY_OUTPUT_SCAN\"", "")},
 		{name: "loop bash", nodes: envNode("r", "loop.until.bash = \"true\"\nbash = \"echo $SKY_OUTPUT_SCAN\"", "")},
-		{name: "approver text", nodes: envNode("r", `approval = {"prompt": "$SKY_OUTPUT_SCAN", "on_reject": {"prompt": "$SKY_OUTPUT_SCAN"}}`, "") + envNode("w", `wait.prompt = "$SKY_OUTPUT_SCAN"`, "")},
+		{
+			name:  "approver text",
+			nodes: envNode("r", `approval = {"prompt": "$SKY_OUTPUT_SCAN", "on_reject": {"prompt": "$SKY_OUTPUT_SCAN"}}`, "") + envNode("w", `wait.prompt = "$SKY_OUTPUT_SCAN"`, ""),
+			want:  [][]string{{`node "r"`, "the approver sees approval.prompt as written"}, {`node "w"`, "the approver sees wait.prompt as written"}},
+			never: "reaches the model",
+		},
 		{name: "loop", nodes: envNode("r", `loop.until.bash = "true"`, "$SKY_OUTPUT_SCAN"), want: [][]string{{"use $scan.output"}}},
 		{name: "foreach", nodes: envNode("r", `foreach.items = ["a"]`, "$SKY_OUTPUT_SCAN"), want: [][]string{{"use $scan.output"}}},
 		{
@@ -129,18 +134,38 @@ func TestLintOutputEnvInPrompts(t *testing.T) {
 		{
 			name:  "dot and word",
 			nodes: envNode("r", "", "open blog/$SKY_OUTPUT_SCAN.md now"),
-			want:  [][]string{{"use $scan.output", `$scan.output.md is read as JSON field "md" and stays literal`, "directly with a dot and a word"}},
+			want:  [][]string{{"use $scan.output", `$scan.output.md reads JSON field "md" of the output, else stays literal, as in a file name`}},
 		},
 		{
 			name:  "braces then dot and word",
 			nodes: envNode("r", "", "${SKY_OUTPUT_SCAN}.md"),
-			want:  [][]string{{`$scan.output.md is read as JSON field "md"`}},
+			want:  [][]string{{`$scan.output.md reads JSON field "md"`}},
 		},
 		{
 			name:  "later occurrence has dot and word",
 			nodes: envNode("r", "", "$SKY_OUTPUT_SCAN into blog/$SKY_OUTPUT_SCAN.md"),
-			want:  [][]string{{`$scan.output.md is read as JSON field "md"`}},
+			want:  [][]string{{`$scan.output.md reads JSON field "md"`}},
 		},
+		{
+			name:  "dot and word where nothing expands",
+			nodes: envNode("r", `system_prompt = "blog/$SKY_OUTPUT_SCAN.md"`, "go"),
+			want:  [][]string{{"does not expand $<id>.output in system_prompt", `$scan.output.md reads JSON field "md"`}},
+		},
+		{name: "own id then dot and word", nodes: envNode("r", "", "$SKY_OUTPUT_R.md"), want: [][]string{{"a node has no output of its own yet"}}, never: "JSON field"},
+		{
+			name:  "one of two colliding ids",
+			nodes: envNode("a_b", `bash = "echo"`, "") + envNode("a-b", "", "$SKY_OUTPUT_A_B"),
+			want:  [][]string{{`node "a-b"`, "use $a_b.output"}},
+			never: "$a-b.output",
+		},
+		{
+			name:  "skylence council keeps system_prompt",
+			nodes: envNode("r", "runner = \"skylence\"\ncouncil.members = [{\"id\": \"x\", \"prompt\": \"go\"}]\ncouncil.synthesis = \"sum\"\nsystem_prompt = \"$SKY_OUTPUT_SCAN\"", ""),
+			want:  [][]string{{"in system_prompt"}},
+		},
+		{name: "dot and digit", nodes: envNode("r", "", "v$SKY_OUTPUT_SCAN.2"), want: [][]string{{`JSON field "2"`}}},
+		{name: "dot and dash", nodes: envNode("r", "", "$SKY_OUTPUT_SCAN.-old"), want: [][]string{{`JSON field "-old"`}}},
+		{name: "dot and underscore", nodes: envNode("r", "", "$SKY_OUTPUT_SCAN._v2"), want: [][]string{{`JSON field "_v2"`}}},
 		{name: "sentence end", nodes: envNode("r", "", "read $SKY_OUTPUT_SCAN. Then stop."), want: [][]string{{"use $scan.output"}}, never: "JSON field"},
 		{
 			name:  "own id in a loop",
@@ -150,6 +175,17 @@ func TestLintOutputEnvInPrompts(t *testing.T) {
 		},
 		{name: "own id", nodes: envNode("r", "", "$SKY_OUTPUT_R"), want: [][]string{{"a node has no output of its own yet"}}, never: "$r.output"},
 		{name: "own id in system_prompt", nodes: envNode("r", `system_prompt = "$SKY_OUTPUT_R"`, "go"), want: [][]string{{"a node has no output of its own yet"}}, never: "$r.output"},
+		{
+			name:  "own id then dot and word in a loop body",
+			nodes: envNode("r", `loop.until.bash = "true"`, "$SKY_OUTPUT_R.md"),
+			want:  [][]string{{`$_loop.output.md reads JSON field "md"`}},
+		},
+		{
+			name:  "own id twice in a loop body",
+			nodes: envNode("r", "loop.until.bash = \"true\"\noutput_format = {\"description\": \"$SKY_OUTPUT_R\"}", "$SKY_OUTPUT_R"),
+			want:  [][]string{{"so put $_loop.output in the node prompt; $_loop.output holds"}},
+			never: "on the first; $_loop.output",
+		},
 		{
 			name:  "skylence prompt",
 			nodes: envNode("r", "runner = \"skylence\"\nsystem_prompt = \"$SKY_OUTPUT_SCAN\"", "$SKY_OUTPUT_SCAN"),
