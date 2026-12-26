@@ -75,13 +75,12 @@ func lintShellPlaceholders(wf *Workflow, wfPath string) []Diagnostic {
 				case declared, item, githubWebhookVars[name], strings.HasPrefix(name, "payload."):
 				case githubVarAliases[name] != "":
 					source = githubVarAliases[name]
-					if !strings.HasPrefix(name, "pull_request.") {
-						note = fmt.Sprintf(" (the GitHub webhook sets %s, not %s)", source, name)
-					}
+					note = fmt.Sprintf(" (the GitHub webhook sets %s, not %s)", source, name)
 				default:
 					source = ""
 				}
-				// The webhook sets these only when the payload holds the object.
+				// The webhook sets these only when the payload holds the object. This
+				// replaces the alias note: newer releases set pull_request.* too.
 				switch head, _, _ := strings.Cut(source, "."); head {
 				case "issue", "pr", "pull_request", "check_run":
 					if !declared {

@@ -133,8 +133,12 @@ func TestLintShellPlaceholdersGitHubVars(t *testing.T) {
 		"pull_request.head.ref": "SKY_PULL_REQUEST_HEAD_REF", "pull_request.head.sha": "SKY_PULL_REQUEST_HEAD_SHA",
 		"pull_request.base.ref": "SKY_PULL_REQUEST_BASE_REF",
 	} {
-		if msg := first(t, name); !strings.Contains(msg, "write ${"+env+"} inside") {
+		msg := first(t, name)
+		if !strings.Contains(msg, "write ${"+env+"} inside") {
 			t.Errorf("%s: %q, want ${%s}", name, msg, env)
+		}
+		if got, want := strings.Contains(msg, "when the event carries it"), !strings.HasPrefix(name, "repo."); got != want {
+			t.Errorf("%s: %q, event condition = %v, want %v", name, msg, got, want)
 		}
 	}
 	for _, name := range []string{
