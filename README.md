@@ -96,12 +96,10 @@ Both read curl's own option syntax: bundled short flags count (`-fsS`, `-sSf`,
 
 ### `SKY_OUTPUT_<ID>` outside bash and script
 
-- `SKY-WF-119` — `SKY_OUTPUT_<ID>`, bare, `$…` or `${…}`, where `<ID>` is a node
-  of the workflow (upper case, `-` as `_`), in text a model receives or in a
-  field skyway resolves or shows itself (warning). skyway sets these variables
-  for bash and script processes only, so everywhere else the name stays and the
-  output never arrives. One finding per node and id. What to write instead
-  depends on the field:
+- `SKY-WF-119` — `SKY_OUTPUT_<ID>`, bare, `$…` or `${…}`, naming a node of the
+  workflow (upper case, `-` as `_`), in text a model receives or in a field
+  skyway resolves or shows itself (warning). Only bash and script processes get
+  these variables. What to write instead:
 
   | field | what works |
   | --- | --- |
@@ -112,20 +110,19 @@ Both read curl's own option syntax: bundled short flags count (`-fsS`, `-sSf`,
   | `wait.prompt`, `approval.prompt`, `approval.on_reject.prompt` | nothing: the text is shown as written |
 
   A literal `foreach.items` entry takes `$id.output` only when a prompt body
-  inserts it with `{{item}}`; a bash or script body gets it as written.
+  inserts it with `{{item}}`. A loop node reads its own output as
+  `$_loop.output`, in its body and in `loop.until.eval.source`. `${env:NAME}`
+  reads declared secrets, so `${env:SKY_OUTPUT_<ID>}` in an `http` field stops
+  the run before it starts.
 
-  The named node must be upstream (`depends_on`), or the reference can stay
-  literal. A loop node reads its own output as `$_loop.output`, in its body and
-  in `loop.until.eval.source`. Do not follow a reference directly with a dot and
-  a word: `$id.output.md` reads `md` as a JSON field.
+  `$id.output.md` reads JSON field `md` of the output; it stays literal when the
+  output has no such field, as with a file name. The named node must be upstream
+  (`depends_on`), or the reference can stay literal. An `approval` node sends
+  the approver the output of each node in its `depends_on`.
 
-  The bash and script bodies themselves are not flagged, but the `when`,
-  `emit.payload`, `foreach.items` and `loop.until.eval.source` of those nodes
-  are. With `runner = "skylence"` a node passes only its prompt; spawn and
-  council workers do not inherit the runner, so their fields are checked as
-  usual. Not checked: command files, `concurrency.group`, and strings in which
-  skyway resolves nothing (`eval.equals`, `eval.contains`, `eval.matches`,
-  `cancel.reason`, lock keys).
+  With `runner = "skylence"` a node passes only its prompt; spawn and council
+  workers do not inherit the runner. Bodies of bash and script nodes and command
+  files are not checked.
 
 ### Code allocation
 

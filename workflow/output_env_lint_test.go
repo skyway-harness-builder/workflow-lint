@@ -134,22 +134,22 @@ func TestLintOutputEnvInPrompts(t *testing.T) {
 		{
 			name:  "dot and word",
 			nodes: envNode("r", "", "open blog/$SKY_OUTPUT_SCAN.md now"),
-			want:  [][]string{{"use $scan.output", `$scan.output.md is read as JSON field "md" and stays literal`, "directly with a dot and a word"}},
+			want:  [][]string{{"use $scan.output", `$scan.output.md reads JSON field "md" of the output, else stays literal, as in a file name`}},
 		},
 		{
 			name:  "braces then dot and word",
 			nodes: envNode("r", "", "${SKY_OUTPUT_SCAN}.md"),
-			want:  [][]string{{`$scan.output.md is read as JSON field "md"`}},
+			want:  [][]string{{`$scan.output.md reads JSON field "md"`}},
 		},
 		{
 			name:  "later occurrence has dot and word",
 			nodes: envNode("r", "", "$SKY_OUTPUT_SCAN into blog/$SKY_OUTPUT_SCAN.md"),
-			want:  [][]string{{`$scan.output.md is read as JSON field "md"`}},
+			want:  [][]string{{`$scan.output.md reads JSON field "md"`}},
 		},
 		{
 			name:  "dot and word where nothing expands",
 			nodes: envNode("r", `system_prompt = "blog/$SKY_OUTPUT_SCAN.md"`, "go"),
-			want:  [][]string{{"does not expand $<id>.output in system_prompt", `$scan.output.md is read as JSON field "md"`}},
+			want:  [][]string{{"does not expand $<id>.output in system_prompt", `$scan.output.md reads JSON field "md"`}},
 		},
 		{name: "own id then dot and word", nodes: envNode("r", "", "$SKY_OUTPUT_R.md"), want: [][]string{{"a node has no output of its own yet"}}, never: "JSON field"},
 		{
@@ -178,7 +178,7 @@ func TestLintOutputEnvInPrompts(t *testing.T) {
 		{
 			name:  "own id then dot and word in a loop body",
 			nodes: envNode("r", `loop.until.bash = "true"`, "$SKY_OUTPUT_R.md"),
-			want:  [][]string{{`$_loop.output.md is read as JSON field "md"`}},
+			want:  [][]string{{`$_loop.output.md reads JSON field "md"`}},
 		},
 		{
 			name:  "own id twice in a loop body",

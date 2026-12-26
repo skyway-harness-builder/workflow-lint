@@ -28,7 +28,7 @@ func TestLintOutputEnvInConfigFields(t *testing.T) {
 			nodes: envNode("r", "http.url = \"https://example.com\"\nhttp.headers = {\"X-B\": \"$SKY_OUTPUT_SCAN\", \"X-A\": \"${SKY_OUTPUT_SCAN}\"}", ""),
 			want: [][]string{{
 				"in http.headers.X-A, http.headers.X-B stays",
-				"http.headers.X-A takes only ${env:NAME}, so no node output can go there; http.headers.X-B takes only ${env:NAME}",
+				"; http.headers.X-A takes only ${env:NAME}; http.headers.X-B takes only ${env:NAME}, so no node output can go there",
 			}},
 			never: "$scan.output",
 		},
@@ -42,15 +42,15 @@ func TestLintOutputEnvInConfigFields(t *testing.T) {
 		{
 			name:  "until source with own id",
 			nodes: envNode("r", "bash = \"echo\"\nloop.until.eval.source = \"$SKY_OUTPUT_R\""+until, ""),
-			want:  [][]string{{"use $_loop.output; $_loop.output holds this iteration's output in loop.until.eval.source"}},
-			never: "previous iteration",
+			want:  [][]string{{"use $_loop.output; $_loop.output holds this iteration's output"}},
+			never: "output in loop.until.eval.source",
 		},
 		{
 			name:  "own id in loop body and until source",
 			nodes: envNode("r", "loop.until.eval.source = \"$SKY_OUTPUT_R\""+until, "$SKY_OUTPUT_R"),
 			want: [][]string{{
 				"SKY_OUTPUT_R in prompt, loop.until.eval.source stays",
-				"holds the previous iteration and stays literal on the first; $_loop.output holds this iteration's output",
+				"use $_loop.output; in the loop body $_loop.output holds the previous iteration and stays literal on the first; in loop.until.eval.source it holds this iteration's output",
 			}},
 		},
 		{
@@ -95,7 +95,7 @@ func TestLintOutputEnvInConfigFields(t *testing.T) {
 			nodes: envNode("r", emit, "$SKY_OUTPUT_SCAN.md"),
 			want: [][]string{{
 				"in prompt, emit.payload.p stays literal text",
-				"; use $scan.output in prompt; $scan.output.md is read as JSON field",
+				"; use $scan.output in prompt; $scan.output.md reads JSON field",
 				"; emit.payload.p takes only {{var}}",
 			}},
 		},
@@ -130,7 +130,7 @@ func TestLintOutputEnvInConfigFields(t *testing.T) {
 		{
 			name:  "dot and word in a url",
 			nodes: envNode("r", `http.url = "https://example.com/$SKY_OUTPUT_SCAN.json"`, ""),
-			want:  [][]string{{`$scan.output.json is read as JSON field "json"`}},
+			want:  [][]string{{`$scan.output.json reads JSON field "json"`}},
 		},
 		{
 			name:  "when on a bash node",
@@ -151,6 +151,39 @@ func TestLintOutputEnvInConfigFields(t *testing.T) {
 				"; a node has no output of its own yet in when",
 			}},
 		},
+		{
+			name:  "dot and word in when",
+			nodes: envNode("r", "when = \"$SKY_OUTPUT_SCAN.status == 'ok'\"\nbash = \"echo\"", ""),
+			want:  [][]string{{`use $scan.output; $scan.output.status reads JSON field "status" of the output, else stays literal, as in a file name`}},
+			never: "do not",
+		},
+		{
+			name:  "header asked for as a secret",
+			nodes: envNode("r", "http.url = \"https://example.com\"\nhttp.headers = {\"X-T\": \"${env:SKY_OUTPUT_SCAN}\"}", ""),
+			want:  [][]string{{"SKY_OUTPUT_SCAN in http.headers.X-T: ${env:NAME} reads declared secrets, not node outputs, so the run refuses to start; http.headers.X-T takes only ${env:NAME}, so no node output can go there"}},
+			never: "literal",
+		},
+		{
+			name:  "url and body asked for as a secret",
+			nodes: envNode("r", "http.url = \"https://example.com/${env:SKY_OUTPUT_SCAN}.json\"\nhttp.body = \"$SKY_OUTPUT_SCAN\"", ""),
+			want:  [][]string{{"in http.url, http.body: ${env:NAME} reads declared secrets, not node outputs, so the run refuses to start; use $scan.output, without ${env:}", `$scan.output.json reads JSON field "json"`}},
+			never: "stays literal text",
+		},
+		{
+			name:  "foreach entry with a command body",
+			nodes: envNode("r", items+"\ncommand = \"fix\"", ""),
+			want:  [][]string{{"in foreach.items stays", "use $scan.output"}},
+		},
+		{name: "emit on an http node", nodes: envNode("r", "http.url = \"https://example.com\"\n"+emit, ""), want: [][]string{{"in emit.payload.p stays"}}},
+		{name: "emit on an approval node", nodes: envNode("r", "approval = {\"prompt\": \"ok?\"}\n"+emit, ""), want: [][]string{{"in emit.payload.p stays"}}},
+		{name: "emit on a review node", nodes: envNode("r", "review = {}\n"+emit, ""), want: [][]string{{"in emit.payload.p stays"}}},
+		{
+			name:  "approval prompt and depends_on",
+			nodes: envNode("r", `approval = {"prompt": "$SKY_OUTPUT_SCAN"}`, ""),
+			want:  [][]string{{"so no node output can go there; a node listed in depends_on has its output sent to the approver"}},
+		},
+		{name: "wait prompt gets no depends_on advice", nodes: envNode("r", `wait.prompt = "$SKY_OUTPUT_SCAN"`, ""), want: [][]string{{"wait.prompt"}}, never: "depends_on"},
+		{name: "own id in approval prompt", nodes: envNode("r", `approval = {"prompt": "$SKY_OUTPUT_R"}`, ""), want: [][]string{{"approval.prompt as written"}}, never: "depends_on"},
 		{
 			name:  "wait prompt",
 			nodes: envNode("r", `wait.prompt = "$SKY_OUTPUT_SCAN"`, ""),
@@ -176,7 +209,7 @@ func TestLintOutputEnvInConfigFields(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := lintOutputEnv(t, "env.sky", "", scan+tt.nodes)
+			got := lintOutputEnv(t, "env.sky", "secrets = [\"SKY_OUTPUT_SCAN\"]\n", scan+tt.nodes)
 			if len(got) != len(tt.want) {
 				t.Fatalf("got %d findings, want %d: %+v", len(got), len(tt.want), got)
 			}
@@ -185,6 +218,9 @@ func TestLintOutputEnvInConfigFields(t *testing.T) {
 					if !strings.Contains(got[i].Message, sub) {
 						t.Errorf("message %q does not contain %q", got[i].Message, sub)
 					}
+				}
+				if n := strings.Count(got[i].Message, "no node output can go there"); n > 1 {
+					t.Errorf("message %q says %d times that no output can go there", got[i].Message, n)
 				}
 				for _, never := range []string{"reaches the model", tt.never} {
 					if never != "" && strings.Contains(got[i].Message, never) {
