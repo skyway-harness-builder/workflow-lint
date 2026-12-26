@@ -124,10 +124,23 @@ Both read curl's own option syntax: bundled short flags count (`-fsS`, `-sSf`,
   workers do not inherit the runner. Bodies of bash and script nodes and command
   files are not checked.
 
+### `{{var}}` in bash and script text
+
+- `SKY-WF-120` (warning) — skyway does not expand `{{name}}` in `bash`,
+  `bash_file`, `loop.until.bash` or a script body. Fix: read the value from the
+  environment. In bash write `${SKY_NAME}` (the name in upper case, `.` and `-`
+  as `_`) inside double quotes; single quotes and a quoted here-doc stop it, so
+  pass the value in another way there. In a script use `os.environ` or
+  `process.env`. The message names the variable, or says that no variable
+  carries the value. A script that uses the braces on purpose (a template it
+  fills in itself) can ignore the warning. Checked names: declared params, GitHub
+  trigger vars and `payload.*`, and `item`, `item_index`, `item_total` in a
+  `foreach` node; bash comments are left alone.
+
 ### Code allocation
 
 `SKY-WF-*` codes here are allocated in sequence; the next free one is
-`SKY-WF-120`. `SKY-WF-200`–`SKY-WF-299` are reserved for checks `skyway lint`
+`SKY-WF-121`. `SKY-WF-200`–`SKY-WF-299` are reserved for checks `skyway lint`
 runs itself (its concurrency checks are `SKY-WF-201`–`203`), so do not
 allocate in that block. Codes registered in `skyerr` (`skyerr.LintCodes`) are
 taken too; `TestLocalCodesDoNotCollideWithSkyerr` checks this repo's own codes
