@@ -10,12 +10,35 @@ import (
 
 const codeShellPlaceholder = "SKY-WF-120"
 
-// githubVarAliases maps a {{name}} authors write to the var the GitHub webhook
-// sets for it. Source: skyway internal/webhook/github.go:131-132, which sets
-// pr.number and pr.title and no pull_request.* var.
+// githubWebhookVars are the vars the GitHub webhook sets. Source: skyway
+// internal/webhook/github.go at b77fc50, lines 79-80 (repo), 108-110 (issue),
+// 131-132 (pr) and 165-170 (check_run).
+var githubWebhookVars = map[string]bool{
+	"repo.full_name": true, "repo.clone_url": true,
+	"issue.number": true, "issue.title": true, "issue.body": true,
+	"pr.number": true, "pr.title": true,
+	"check_run.name": true, "check_run.conclusion": true, "check_run.html_url": true, "check_run.head_sha": true,
+}
+
+// githubVarAliases maps a name authors write to the webhook var that holds its
+// value.
 var githubVarAliases = map[string]string{
-	"pull_request.number": "pr.number",
-	"pull_request.title":  "pr.title",
+	"pull_request.number":  "pr.number",
+	"pull_request.title":   "pr.title",
+	"repository.full_name": "repo.full_name",
+	"repository.clone_url": "repo.clone_url",
+	"repo":                 "repo.full_name",
+}
+
+// unsetTriggerVar reports a trigger allowlist name that no trigger sets and that
+// other tools' templates are likely to use.
+func unsetTriggerVar(name string) bool {
+	head, _, _ := strings.Cut(name, ".")
+	switch head {
+	case "action", "now", "date", "time", "schedule", "event":
+		return true
+	}
+	return false
 }
 
 // lintShellPlaceholders flags {{name}} in bash and script text (SKY-WF-120,
@@ -33,64 +56,68 @@ func lintShellPlaceholders(wf *Workflow, wfPath string) []Diagnostic {
 	for i := range wf.Nodes {
 		n := &wf.Nodes[i]
 		seen := map[string]bool{}
-		check := func(where, text string, advice func(name string) string) {
+		check := func(where, text string, read func(env string) string) {
 			for _, m := range placeholderRe.FindAllStringSubmatch(text, -1) {
-				name := m[1]
+				name, filter := m[1], m[2]
 				_, declared := wf.Params[name]
-				if seen[name] || !(declared || triggerVar(name) || n.Foreach != nil && itemVar(name)) {
+				item := n.Foreach != nil && itemVar(name)
+				if seen[name] || !(declared || item || triggerVar(name) && !unsetTriggerVar(name)) {
 					continue
 				}
 				seen[name] = true
+
+				source, note := name, ""
+				switch {
+				case declared, item, githubWebhookVars[name], strings.HasPrefix(name, "payload."):
+				case githubVarAliases[name] != "":
+					source = githubVarAliases[name]
+					note = fmt.Sprintf(" (the GitHub webhook sets %s, not %s)", source, name)
+				default:
+					source = ""
+				}
+
+				fix := fmt.Sprintf("no variable carries %s: the trigger does not set it", name)
+				if source != "" {
+					env := strings.TrimSuffix(VarsAsEnv(map[string]string{source: ""})[0], "=")
+					switch env {
+					case "SKY_REPO", "SKY_WORKSPACE_DIR", "SKY_USER_DIR":
+						fix = "no variable carries its value: the runner sets " + env + " itself, to a directory; rename " + name
+					default:
+						fix = fmt.Sprintf("the value is in the environment as %s%s: %s", env, note, read(env))
+						if filter != "" {
+							fix += "; the variable holds the plain value, without the |" + filter + " filter"
+						}
+					}
+				}
 				diags = append(diags, Diagnostic{
 					Code:     codeShellPlaceholder,
 					Severity: "warning",
-					Message:  fmt.Sprintf("node %q: skyway does not expand %s in %s; %s", n.ID, m[0], where, advice(name)),
+					Message:  fmt.Sprintf("node %q: skyway does not expand %s in %s; %s", n.ID, m[0], where, fix),
 				})
 			}
 		}
-		// shellAdvice words the fix around how the text reads a variable.
-		shellAdvice := func(read func(env string) string) func(string) string {
-			return func(name string) string {
-				_, declared := wf.Params[name]
-				source, note := name, ""
-				switch {
-				case declared || n.Foreach != nil && itemVar(name):
-				case wf.Trigger.GitHub != nil && strings.HasPrefix(name, "pull_request."):
-					alias, ok := githubVarAliases[name]
-					if !ok {
-						return "no variable carries " + name + ": the GitHub webhook does not set it"
-					}
-					source, note = alias, fmt.Sprintf(" (the GitHub webhook sets %s, not %s)", alias, name)
-				default:
-					note = " (set when the run has a var named " + name + ")"
-				}
-				env := strings.TrimSuffix(VarsAsEnv(map[string]string{source: ""})[0], "=")
-				switch env {
-				case "SKY_REPO", "SKY_WORKSPACE_DIR", "SKY_USER_DIR":
-					return "no variable carries its value: the runner sets " + env + " itself, to a directory; rename " + name
-				}
-				return read(env) + note
-			}
+		// One wording for bash, true wherever in the script the {{name}} stands.
+		bashRead := func(env string) string {
+			return "write ${" + env + "} inside double quotes; single quotes and a quoted here-doc stop the expansion, so pass it in another way there"
 		}
-		bashAdvice := shellAdvice(func(env string) string { return fmt.Sprintf(`use "$%s"`, env) })
 
 		if script, ok := resolveBashScript(n, wfDir); ok {
 			where := "bash"
 			if n.Bash == "" {
 				where = "bash_file " + n.BashFile
 			}
-			check(where, maskShellComments(script), bashAdvice)
+			check(where, maskShellComments(script), bashRead)
 		}
 		if n.Loop != nil {
-			check("loop.until.bash", maskShellComments(n.Loop.Until.Bash), bashAdvice)
+			check("loop.until.bash", maskShellComments(n.Loop.Until.Bash), bashRead)
 		}
 		if n.Script != nil {
-			check("the script body", n.Prompt, shellAdvice(func(env string) string {
+			check("the script body", n.Prompt, func(env string) string {
 				if n.Script.Runtime == "bun" {
-					return "read process.env." + env
+					return "read it with process.env." + env
 				}
-				return fmt.Sprintf(`read os.environ["%s"]`, env)
-			}))
+				return fmt.Sprintf(`read it with os.environ["%s"]`, env)
+			})
 		}
 	}
 	return diags

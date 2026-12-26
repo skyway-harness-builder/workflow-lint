@@ -32,6 +32,8 @@ func TestLintShellPlaceholders(t *testing.T) {
 	kw := "params.kw.type = \"string\"\nparams.other.type = \"string\"\n"
 	dotted := `params = {"a.b-c": {"type": "string"}}` + "\n"
 	gh := "trigger.github.events = [\"pull_request.opened\"]\n"
+	skyEvent := "trigger.sky_event.event = \"done\"\n"
+	schedule := "trigger.schedule.cron = \"0 1 * * *\"\n"
 	each := `foreach.items = ["x"]` + "\n"
 	uv := `script = {"runtime": "uv"}`
 	bun := `script = {"runtime": "bun"}`
@@ -44,30 +46,35 @@ func TestLintShellPlaceholders(t *testing.T) {
 		want  [][]string // one entry per finding: substrings its message must hold
 		never string     // substring no message may hold
 	}{
-		{name: "bash", meta: kw, nodes: sh("echo {{kw}}"), want: [][]string{{`node "r"`, "{{kw}} in bash", `use "$SKY_KW"`}}},
-		{name: "blanks", meta: kw, nodes: sh("echo {{ kw }}"), want: [][]string{{"{{ kw }}", `"$SKY_KW"`}}},
-		{name: "filter", meta: kw, nodes: sh("echo {{kw|json}}"), want: [][]string{{"{{kw|json}}", `"$SKY_KW"`}}},
-		{name: "dots and dashes", meta: dotted, nodes: sh("echo {{a.b-c}}"), want: [][]string{{`"$SKY_A_B_C"`}}},
+		{name: "bash", meta: kw, nodes: sh("echo {{kw}}"), want: [][]string{{`node "r"`, "{{kw}} in bash", "in the environment as SKY_KW: write ${SKY_KW} inside double quotes; single quotes and a quoted here-doc stop the expansion"}}, never: "filter"},
+		{name: "blanks", meta: kw, nodes: sh("echo {{ kw }}"), want: [][]string{{"{{ kw }}", "write ${SKY_KW} inside"}}},
+		{name: "filter", meta: kw, nodes: sh("echo {{kw|json}}"), want: [][]string{{"{{kw|json}}", "write ${SKY_KW} inside", "the variable holds the plain value, without the |json filter"}}},
+		{name: "dots and dashes", meta: dotted, nodes: sh("echo {{a.b-c}}"), want: [][]string{{"write ${SKY_A_B_C} inside"}}},
 		{name: "twice in one node", meta: kw, nodes: sh("echo {{kw}} {{ kw|json }}"), want: [][]string{{"{{kw}}"}}},
-		{name: "two names", meta: kw, nodes: sh("echo {{kw}} {{other}}"), want: [][]string{{`"$SKY_KW"`}, {`"$SKY_OTHER"`}}},
+		{name: "two names", meta: kw, nodes: sh("echo {{kw}} {{other}}"), want: [][]string{{"write ${SKY_KW} inside"}, {"write ${SKY_OTHER} inside"}}},
 		{name: "two nodes", meta: kw, nodes: sh("echo {{kw}}") + envNode("s", `bash = "echo {{kw}}"`, ""), want: [][]string{{`node "r"`}, {`node "s"`}}},
-		{name: "bash_file", meta: kw, nodes: envNode("r", `bash_file = "./f.sh"`, ""), want: [][]string{{"{{kw}} in bash_file ./f.sh", `"$SKY_KW"`}}},
-		{name: "loop until", meta: kw, nodes: envNode("r", "loop.until.bash = \"test {{kw}}\"\nbash = \"true\"", ""), want: [][]string{{"in loop.until.bash", `"$SKY_KW"`}}},
-		{name: "loop body", meta: kw, nodes: envNode("r", "loop.until.bash = \"true\"\nbash = \"echo {{kw}}\"", ""), want: [][]string{{"in bash", `"$SKY_KW"`}}},
+		{name: "bash_file", meta: kw, nodes: envNode("r", `bash_file = "./f.sh"`, ""), want: [][]string{{"{{kw}} in bash_file ./f.sh", "write ${SKY_KW} inside"}}},
+		{name: "loop until", meta: kw, nodes: envNode("r", "loop.until.bash = \"test {{kw}}\"\nbash = \"true\"", ""), want: [][]string{{"in loop.until.bash", "write ${SKY_KW} inside"}}},
+		{name: "loop body", meta: kw, nodes: envNode("r", "loop.until.bash = \"true\"\nbash = \"echo {{kw}}\"", ""), want: [][]string{{"in bash", "write ${SKY_KW} inside"}}},
 		{name: "loop body and until", meta: kw, nodes: envNode("r", "loop.until.bash = \"test {{kw}}\"\nbash = \"echo {{kw}}\"", ""), want: [][]string{{"in bash"}}},
-		{name: "uv script", meta: kw, nodes: envNode("r", uv, `print("{{kw}}")`), want: [][]string{{"in the script body", `os.environ["SKY_KW"]`}}},
-		{name: "bun script", meta: kw, nodes: envNode("r", bun, "console.log(`{{kw}}`)"), want: [][]string{{"in the script body", "process.env.SKY_KW"}}},
-		{name: "foreach bash", nodes: envNode("r", each+`bash = "echo {{item}} {{item_index}} {{item_total}}"`, ""), want: [][]string{{`"$SKY_ITEM"`}, {`"$SKY_ITEM_INDEX"`}, {`"$SKY_ITEM_TOTAL"`}}, never: "set when"},
-		{name: "trigger var", meta: gh, nodes: sh("echo {{issue.number}}"), want: [][]string{{`use "$SKY_ISSUE_NUMBER"`, "set when the run has a var named issue.number"}}},
-		{name: "pr number", meta: gh, nodes: sh("gh pr diff {{pull_request.number}}"), want: [][]string{{`use "$SKY_PR_NUMBER"`, "sets pr.number, not pull_request.number"}}, never: "SKY_PULL"},
-		{name: "pr title", meta: gh, nodes: sh("echo {{pull_request.title}}"), want: [][]string{{`use "$SKY_PR_TITLE"`}}, never: "SKY_PULL"},
-		{name: "pr field with no variable", meta: gh, nodes: sh("git checkout {{pull_request.head.ref}}"), want: [][]string{{"no variable carries pull_request.head.ref"}}, never: "SKY_"},
-		{name: "declared param beats alias", meta: gh + `params = {"pull_request.number": {"type": "string"}}` + "\n", nodes: sh("echo {{pull_request.number}}"), want: [][]string{{`use "$SKY_PULL_REQUEST_NUMBER"`}}, never: "SKY_PR_"},
+		{name: "uv script", meta: kw, nodes: envNode("r", uv, `print("{{kw}}")`), want: [][]string{{"in the script body", "in the environment as SKY_KW", `read it with os.environ["SKY_KW"]`}}, never: "${"},
+		{name: "bun script", meta: kw, nodes: envNode("r", bun, "console.log(`{{kw}}`)"), want: [][]string{{"in the script body", "read it with process.env.SKY_KW"}}, never: "${"},
+		{name: "foreach bash", nodes: envNode("r", each+`bash = "echo {{item}} {{item_index}} {{item_total}}"`, ""), want: [][]string{{"write ${SKY_ITEM} inside"}, {"write ${SKY_ITEM_INDEX} inside"}, {"write ${SKY_ITEM_TOTAL} inside"}}, never: "set when"},
+		{name: "trigger var", meta: gh, nodes: sh("echo {{issue.number}}"), want: [][]string{{"write ${SKY_ISSUE_NUMBER} inside"}}, never: "set when"},
+		{name: "pr number", meta: gh, nodes: sh("gh pr diff {{pull_request.number}}"), want: [][]string{{"write ${SKY_PR_NUMBER} inside", "sets pr.number, not pull_request.number"}}, never: "SKY_PULL"},
+		{name: "pr title", meta: gh, nodes: sh("echo {{pull_request.title}}"), want: [][]string{{"write ${SKY_PR_TITLE} inside"}}, never: "SKY_PULL"},
+		{name: "repository full name", meta: gh, nodes: sh("echo {{repository.full_name}}"), want: [][]string{{"write ${SKY_REPO_FULL_NAME} inside", "sets repo.full_name, not repository.full_name"}}},
+		{name: "repository clone url", meta: gh, nodes: sh("git clone {{repository.clone_url}}"), want: [][]string{{"write ${SKY_REPO_CLONE_URL} inside"}}},
+		{name: "bare repo", meta: gh, nodes: sh("echo {{repo}}"), want: [][]string{{"write ${SKY_REPO_FULL_NAME} inside", "sets repo.full_name, not repo)"}}},
+		{name: "payload", meta: skyEvent, nodes: sh("echo {{payload.email}}"), want: [][]string{{"write ${SKY_PAYLOAD_EMAIL} inside"}}},
+		{name: "declared date", meta: `params.date.type = "string"` + "\n", nodes: sh("echo {{date}}"), want: [][]string{{"write ${SKY_DATE} inside"}}},
+		{name: "never set", meta: gh + skyEvent + schedule, nodes: sh("echo {{action}} {{now}} {{date}} {{time}} {{date.iso}} {{schedule.cron}} {{schedule}} {{event.name}} {{event}}")},
+		{name: "declared param beats alias", meta: gh + `params = {"pull_request.number": {"type": "string"}}` + "\n", nodes: sh("echo {{pull_request.number}}"), want: [][]string{{"write ${SKY_PULL_REQUEST_NUMBER} inside"}}, never: "SKY_PR_"},
 		{name: "runner overrides repo", meta: "params.repo.type = \"string\"\n", nodes: sh("echo {{repo}}"), want: [][]string{{"the runner sets SKY_REPO itself"}}, never: "use "},
-		{name: "after a comment line", meta: kw, nodes: sh(`# note\necho {{kw}}`), want: [][]string{{`"$SKY_KW"`}}},
-		{name: "hash in string", meta: kw, nodes: sh(`echo '# {{kw}}'`), want: [][]string{{`"$SKY_KW"`}}},
+		{name: "after a comment line", meta: kw, nodes: sh(`# note\necho {{kw}}`), want: [][]string{{"write ${SKY_KW} inside"}}},
+		{name: "hash in string", meta: kw, nodes: sh(`echo '# {{kw}}'`), want: [][]string{{"write ${SKY_KW} inside"}}},
 
-		{name: "script that does not parse", meta: kw, nodes: sh(`echo {{kw}}\nif true; then echo 'x`), want: [][]string{{`"$SKY_KW"`}}},
+		{name: "script that does not parse", meta: kw, nodes: sh(`echo {{kw}}\nif true; then echo 'x`), want: [][]string{{"write ${SKY_KW} inside"}}},
 
 		{name: "comment line", meta: kw, nodes: sh(`# {{kw}}\necho ok`)},
 		{name: "trailing comment", meta: kw, nodes: sh("echo ok # {{kw}}")},
@@ -100,5 +107,37 @@ func TestLintShellPlaceholders(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Under a GitHub trigger a var the webhook sets gets its env name, and any other
+// name of the trigger allowlist is reported to have none.
+func TestLintShellPlaceholdersGitHubVars(t *testing.T) {
+	gh := "trigger.github.events = [\"issue_comment.created\"]\n"
+	first := func(t *testing.T, name string) string {
+		got := lintShell(t, "wf.sky", gh, envNode("r", `bash = "echo {{`+name+`}}"`, ""))
+		if len(got) != 1 {
+			t.Fatalf("%s: got %+v, want one finding", name, got)
+		}
+		return got[0].Message
+	}
+	for name, env := range map[string]string{
+		"repo.full_name": "SKY_REPO_FULL_NAME", "repo.clone_url": "SKY_REPO_CLONE_URL",
+		"issue.number": "SKY_ISSUE_NUMBER", "issue.title": "SKY_ISSUE_TITLE", "issue.body": "SKY_ISSUE_BODY",
+		"check_run.name": "SKY_CHECK_RUN_NAME", "check_run.conclusion": "SKY_CHECK_RUN_CONCLUSION",
+		"check_run.html_url": "SKY_CHECK_RUN_HTML_URL", "check_run.head_sha": "SKY_CHECK_RUN_HEAD_SHA",
+	} {
+		if msg := first(t, name); !strings.Contains(msg, "write ${"+env+"} inside") {
+			t.Errorf("%s: %q, want ${%s}", name, msg, env)
+		}
+	}
+	for _, name := range []string{
+		"pull_request.head.ref", "sender.login", "comment.body", "label.name", "ref", "branch", "sha",
+		"release.tag_name", "workflow.name", "issue.user", "check_run.id", "repo.name", "repository.name",
+	} {
+		msg := first(t, name)
+		if !strings.Contains(msg, "no variable carries "+name+":") || strings.Contains(msg, "SKY_") {
+			t.Errorf("%s: %q, want no variable", name, msg)
+		}
 	}
 }

@@ -126,17 +126,16 @@ Both read curl's own option syntax: bundled short flags count (`-fsS`, `-sSf`,
 
 ### `{{var}}` in bash and script text
 
-- `SKY-WF-120` — `{{name}}` or `{{name|filter}}` in `bash`, `bash_file`,
-  `loop.until.bash` or a script body, where `name` is a declared param, a
-  trigger var, or `item`, `item_index`, `item_total` in a `foreach` node
-  (warning). skyway never expands templates there, so the shell gets the braces.
-  The value is in the environment: `SKY_` plus the name in upper case, `.` and
-  `-` as `_`, written `"$SKY_NAME"`. On a GitHub trigger
-  `pull_request.number` and `pull_request.title` arrive as `$SKY_PR_NUMBER` and
-  `$SKY_PR_TITLE`, and no variable carries another `pull_request.*` name. Other
-  `{{…}}` text (docker, gh, helm) and bash comments are left alone. A script
-  body is checked whole, comments included, so a Python f-string that escapes
-  a brace as `{{name}}` is flagged when `name` is one of the above.
+- `SKY-WF-120` (warning) — skyway does not expand `{{name}}` in `bash`,
+  `bash_file`, `loop.until.bash` or a script body. Fix: read the value from the
+  environment. In bash write `${SKY_NAME}` (the name in upper case, `.` and `-`
+  as `_`) inside double quotes; single quotes and a quoted here-doc stop it, so
+  pass the value in another way there. In a script use `os.environ` or
+  `process.env`. The message names the variable, or says that no variable
+  carries the value. A script that uses the braces on purpose (a template it
+  fills in itself) can ignore the warning. Checked names: declared params, the
+  vars of the trigger, and `item`, `item_index`, `item_total` in a `foreach`
+  node; bash comments are left alone.
 
 ### Code allocation
 
