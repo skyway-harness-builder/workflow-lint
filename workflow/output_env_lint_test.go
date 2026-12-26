@@ -51,7 +51,12 @@ func TestLintOutputEnvInPrompts(t *testing.T) {
 		{name: "script", nodes: envNode("r", `script = {"runtime": "bun"}`, "console.log(process.env.SKY_OUTPUT_SCAN)")},
 		{name: "foreach script", nodes: envNode("r", "foreach.items = [\"a\"]\nscript = {\"runtime\": \"bun\"}\nsystem_prompt = \"$SKY_OUTPUT_SCAN\"", "")},
 		{name: "loop bash", nodes: envNode("r", "loop.until.bash = \"true\"\nbash = \"echo $SKY_OUTPUT_SCAN\"", "")},
-		{name: "approver text", nodes: envNode("r", `approval = {"prompt": "$SKY_OUTPUT_SCAN", "on_reject": {"prompt": "$SKY_OUTPUT_SCAN"}}`, "") + envNode("w", `wait.prompt = "$SKY_OUTPUT_SCAN"`, "")},
+		{
+			name:  "approver text",
+			nodes: envNode("r", `approval = {"prompt": "$SKY_OUTPUT_SCAN", "on_reject": {"prompt": "$SKY_OUTPUT_SCAN"}}`, "") + envNode("w", `wait.prompt = "$SKY_OUTPUT_SCAN"`, ""),
+			want:  [][]string{{`node "r"`, "the approver sees approval.prompt as written"}, {`node "w"`, "the approver sees wait.prompt as written"}},
+			never: "reaches the model",
+		},
 		{name: "loop", nodes: envNode("r", `loop.until.bash = "true"`, "$SKY_OUTPUT_SCAN"), want: [][]string{{"use $scan.output"}}},
 		{name: "foreach", nodes: envNode("r", `foreach.items = ["a"]`, "$SKY_OUTPUT_SCAN"), want: [][]string{{"use $scan.output"}}},
 		{
@@ -170,6 +175,17 @@ func TestLintOutputEnvInPrompts(t *testing.T) {
 		},
 		{name: "own id", nodes: envNode("r", "", "$SKY_OUTPUT_R"), want: [][]string{{"a node has no output of its own yet"}}, never: "$r.output"},
 		{name: "own id in system_prompt", nodes: envNode("r", `system_prompt = "$SKY_OUTPUT_R"`, "go"), want: [][]string{{"a node has no output of its own yet"}}, never: "$r.output"},
+		{
+			name:  "own id then dot and word in a loop body",
+			nodes: envNode("r", `loop.until.bash = "true"`, "$SKY_OUTPUT_R.md"),
+			want:  [][]string{{`$_loop.output.md is read as JSON field "md"`}},
+		},
+		{
+			name:  "own id twice in a loop body",
+			nodes: envNode("r", "loop.until.bash = \"true\"\noutput_format = {\"description\": \"$SKY_OUTPUT_R\"}", "$SKY_OUTPUT_R"),
+			want:  [][]string{{"so put $_loop.output in the node prompt; $_loop.output holds"}},
+			never: "on the first; $_loop.output",
+		},
 		{
 			name:  "skylence prompt",
 			nodes: envNode("r", "runner = \"skylence\"\nsystem_prompt = \"$SKY_OUTPUT_SCAN\"", "$SKY_OUTPUT_SCAN"),
