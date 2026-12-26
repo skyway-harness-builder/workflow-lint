@@ -121,7 +121,7 @@ func outputEnvFindings(subject, elsewhere string, self *Node, fields []modelFiel
 			if ids[suffix] == nil {
 				continue
 			}
-			if f.expanded && dotted[suffix] == "" {
+			if dotted[suffix] == "" {
 				dotted[suffix] = fieldAfter(f.text[:m[0]], f.text[m[1]:])
 			}
 			if slices.Contains(found[suffix], f.name) {
