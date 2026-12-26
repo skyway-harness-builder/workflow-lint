@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -177,21 +178,25 @@ func expandPatterns(patterns []string) ([]string, error) {
 
 // walkDoublestar expands a pattern containing "**". A "**" that is a whole path
 // segment matches zero or more directories, anywhere in the pattern and any
-// number of times, and the other segments follow filepath.Match. Inside a longer
-// segment ("**.sky", "a**") it is not a doublestar: a pattern with no whole "**"
-// segment walks the text before the first "**" and matches base names against
-// the text after the last one.
+// number of times, and the other segments follow filepath.Match, except that a
+// ".." after a glob never matches. Inside a longer segment ("**.sky", "a**") it
+// is not a doublestar: a pattern with no whole "**" segment walks the text before
+// the first "**" and matches base names against the text after the last one.
 func walkDoublestar(pattern string) ([]string, error) {
 	// prefix is the walk root, want is what paths below it must match.
 	var prefix string
 	var want []string
-	if segs := strings.Split(filepath.ToSlash(pattern), "/"); slices.Contains(segs, "**") {
-		meta := slices.IndexFunc(segs, containsGlob)
+	segs := strings.Split(filepath.ToSlash(pattern), "/")
+	if slices.Contains(segs, "**") {
+		// A backslash left after ToSlash is an escape, so filepath.Match reads it.
+		meta := slices.IndexFunc(segs, func(s string) bool {
+			return containsGlob(s) || strings.Contains(s, `\`)
+		})
 		prefix = strings.Join(segs[:meta], "/")
 		if meta > 0 {
 			prefix += "/"
 		}
-		want = slices.DeleteFunc(segs[meta:], func(s string) bool { return s == "" || s == "." })
+		want = slices.DeleteFunc(slices.Clone(segs[meta:]), func(s string) bool { return s == "" || s == "." })
 	} else {
 		prefix = pattern[:strings.Index(pattern, "**")]
 		tail := pattern[strings.LastIndex(pattern, "**")+2:]
@@ -202,19 +207,21 @@ func walkDoublestar(pattern string) ([]string, error) {
 			want = append(want, tail)
 		}
 	}
-	for _, s := range want {
-		if _, err := filepath.Match(s, ""); err != nil {
+	// want is checked too because the tail above may cut a segment. path.Match
+	// reads a bad pattern to its end; filepath.Match can stop at a mismatch.
+	for _, s := range slices.Concat(segs, want) {
+		if _, err := path.Match(filepath.ToSlash(s), ""); err != nil {
 			return nil, err
 		}
 	}
 
 	root := filepath.Clean(prefix)
 	var matches []string
-	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
+	err := filepath.WalkDir(root, func(file string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil || d.IsDir() {
 			return nil
 		}
-		rel, err := filepath.Rel(root, path)
+		rel, err := filepath.Rel(root, file)
 		if err != nil {
 			return err
 		}
@@ -222,7 +229,7 @@ func walkDoublestar(pattern string) ([]string, error) {
 			rel = d.Name() // the root is itself a file
 		}
 		if matchSegments(want, strings.Split(filepath.ToSlash(rel), "/")) {
-			matches = append(matches, path)
+			matches = append(matches, file)
 		}
 		return nil
 	})
@@ -230,7 +237,8 @@ func walkDoublestar(pattern string) ([]string, error) {
 }
 
 // matchSegments reports whether the path segments in name match pat, where a
-// "**" element of pat stands for any number of segments, none included.
+// "**" element of pat stands for any number of segments, none included. A final
+// "**" takes at least the file name, so "a/*/**" does not list the file a/b.
 func matchSegments(pat, name []string) bool {
 	p, n := 0, 0
 	star, resume := -1, 0 // the last "**" in pat, and where in name it ends
@@ -253,9 +261,6 @@ func matchSegments(pat, name []string) bool {
 		}
 		resume++
 		p, n = star+1, resume
-	}
-	for p < len(pat) && pat[p] == "**" {
-		p++
 	}
 	return p == len(pat)
 }

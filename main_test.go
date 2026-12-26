@@ -196,9 +196,56 @@ func TestExpandPatterns_unchanged(t *testing.T) {
 
 func TestExpandPatterns_toolErrors(t *testing.T) {
 	chdirTree(t, "a.sky")
-	for _, p := range []string{"missing.sky", "**/[", "nope/**/[/*.sky"} {
-		if files, err := expandPatterns([]string{p}); err == nil {
-			t.Errorf("expandPatterns(%q) = %q, want an error", p, files)
+	for _, patterns := range [][]string{
+		{"missing.sky"},
+		{"**/["},
+		{"nope/**/[/*.sky"},
+		// Malformed past the point where filepath.Match stops reading.
+		{"**/a*[", "a.sky"},
+		{"**/a*[/*.sky", "a.sky"},
+		// A valid segment whose tail, cut after "**", is not.
+		{"[**[]", "a.sky"},
+	} {
+		if files, err := expandPatterns(patterns); err == nil {
+			t.Errorf("expandPatterns(%q) = %q, want an error", patterns, files)
 		}
 	}
+}
+
+// What a segment before or after "**" means.
+func TestExpandPatterns_segments(t *testing.T) {
+	chdirTree(t,
+		"app[1]/b.sky",
+		"a-b/c.sky",
+		"repos/README.md",
+		"repos/r1/x.sky",
+	)
+	cases := []expandCase{
+		{[]string{"app[[]1]/**/*.sky"}, []string{"app[1]/b.sky"}},
+		{[]string{"repos/*/**"}, []string{"repos/r1/x.sky"}},
+		{[]string{"repos/**/./*.sky"}, []string{"repos/r1/x.sky"}},
+	}
+	if filepath.Separator != '\\' { // elsewhere a backslash escapes
+		cases = append(cases,
+			expandCase{[]string{`app\[1]/**/*.sky`}, []string{"app[1]/b.sky"}},
+			expandCase{[]string{`a\-b/**/*.sky`}, []string{"a-b/c.sky"}},
+		)
+	}
+	checkExpand(t, cases)
+}
+
+// The fixed leading directories are the walk root.
+func TestExpandPatterns_walkRoot(t *testing.T) {
+	chdirTree(t, "workflows/sub/a.sky", "other/b.sky")
+	checkExpand(t, []expandCase{
+		{[]string{"workflows/**/*.sky"}, []string{"workflows/sub/a.sky"}},
+	})
+
+	// A walk from higher up would not follow this symlink.
+	if err := os.Symlink("workflows", "alias"); err != nil {
+		t.Skipf("symlink: %v", err)
+	}
+	checkExpand(t, []expandCase{
+		{[]string{"alias/sub/**/*.sky"}, []string{"alias/sub/a.sky"}},
+	})
 }
