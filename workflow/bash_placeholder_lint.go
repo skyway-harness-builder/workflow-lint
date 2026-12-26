@@ -12,16 +12,20 @@ const codeShellPlaceholder = "SKY-WF-120"
 
 // githubWebhookVars are the vars the GitHub webhook sets. Source: skyway
 // internal/webhook/github.go at b77fc50, lines 79-80 (repo), 108-110 (issue),
-// 131-132 (pr) and 165-170 (check_run).
+// 131-132 (pr) and 165-170 (check_run). pull_request.head.ref, .head.sha and
+// .base.ref come with the change for binary#718: only skyway releases that
+// include it set them.
 var githubWebhookVars = map[string]bool{
 	"repo.full_name": true, "repo.clone_url": true,
 	"issue.number": true, "issue.title": true, "issue.body": true,
 	"pr.number": true, "pr.title": true,
+	"pull_request.head.ref": true, "pull_request.head.sha": true, "pull_request.base.ref": true,
 	"check_run.name": true, "check_run.conclusion": true, "check_run.html_url": true, "check_run.head_sha": true,
 }
 
 // githubVarAliases maps a name authors write to the webhook var that holds its
-// value.
+// value. pull_request.number and .title point at pr.*, which older and newer
+// releases both set.
 var githubVarAliases = map[string]string{
 	"pull_request.number":  "pr.number",
 	"pull_request.title":   "pr.title",
@@ -71,9 +75,18 @@ func lintShellPlaceholders(wf *Workflow, wfPath string) []Diagnostic {
 				case declared, item, githubWebhookVars[name], strings.HasPrefix(name, "payload."):
 				case githubVarAliases[name] != "":
 					source = githubVarAliases[name]
-					note = fmt.Sprintf(" (the GitHub webhook sets %s, not %s)", source, name)
+					if !strings.HasPrefix(name, "pull_request.") {
+						note = fmt.Sprintf(" (the GitHub webhook sets %s, not %s)", source, name)
+					}
 				default:
 					source = ""
+				}
+				// The webhook sets these only when the payload holds the object.
+				switch head, _, _ := strings.Cut(source, "."); head {
+				case "issue", "pr", "pull_request", "check_run":
+					if !declared {
+						note = " when the event carries it"
+					}
 				}
 
 				fix := fmt.Sprintf("no variable carries %s: the trigger does not set it", name)
@@ -96,7 +109,9 @@ func lintShellPlaceholders(wf *Workflow, wfPath string) []Diagnostic {
 				})
 			}
 		}
-		// One wording for bash, true wherever in the script the {{name}} stands.
+		// One wording for bash, without looking up where the {{name}} stands. In an
+		// unquoted here-doc the value expands without quotes, and quotes added there
+		// land in the text.
 		bashRead := func(env string) string {
 			return "write ${" + env + "} inside double quotes; single quotes and a quoted here-doc stop the expansion, so pass it in another way there"
 		}
@@ -125,7 +140,8 @@ func lintShellPlaceholders(wf *Workflow, wfPath string) []Diagnostic {
 
 // maskShellComments blanks the comments of a bash script, so that a {{name}}
 // written in one stays quiet. It parses only a script that holds a {{name}}.
-// Comments after a syntax error are left as they are.
+// In a script that does not parse, a comment after the error, in the broken
+// statement or directly above it can stay unmasked.
 func maskShellComments(script string) string {
 	if !placeholderRe.MatchString(script) {
 		return script

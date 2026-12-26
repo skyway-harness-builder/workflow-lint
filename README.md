@@ -133,9 +133,9 @@ Both read curl's own option syntax: bundled short flags count (`-fsS`, `-sSf`,
   pass the value in another way there. In a script use `os.environ` or
   `process.env`. The message names the variable, or says that no variable
   carries the value. A script that uses the braces on purpose (a template it
-  fills in itself) can ignore the warning. Checked names: declared params, the
-  vars of the trigger, and `item`, `item_index`, `item_total` in a `foreach`
-  node; bash comments are left alone.
+  fills in itself) can ignore the warning. Checked names: declared params, GitHub
+  trigger vars and `payload.*`, and `item`, `item_index`, `item_total` in a
+  `foreach` node; bash comments are left alone.
 
 ### Code allocation
 

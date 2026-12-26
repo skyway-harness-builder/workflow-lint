@@ -60,13 +60,16 @@ func TestLintShellPlaceholders(t *testing.T) {
 		{name: "uv script", meta: kw, nodes: envNode("r", uv, `print("{{kw}}")`), want: [][]string{{"in the script body", "in the environment as SKY_KW", `read it with os.environ["SKY_KW"]`}}, never: "${"},
 		{name: "bun script", meta: kw, nodes: envNode("r", bun, "console.log(`{{kw}}`)"), want: [][]string{{"in the script body", "read it with process.env.SKY_KW"}}, never: "${"},
 		{name: "foreach bash", nodes: envNode("r", each+`bash = "echo {{item}} {{item_index}} {{item_total}}"`, ""), want: [][]string{{"write ${SKY_ITEM} inside"}, {"write ${SKY_ITEM_INDEX} inside"}, {"write ${SKY_ITEM_TOTAL} inside"}}, never: "set when"},
-		{name: "trigger var", meta: gh, nodes: sh("echo {{issue.number}}"), want: [][]string{{"write ${SKY_ISSUE_NUMBER} inside"}}, never: "set when"},
-		{name: "pr number", meta: gh, nodes: sh("gh pr diff {{pull_request.number}}"), want: [][]string{{"write ${SKY_PR_NUMBER} inside", "sets pr.number, not pull_request.number"}}, never: "SKY_PULL"},
-		{name: "pr title", meta: gh, nodes: sh("echo {{pull_request.title}}"), want: [][]string{{"write ${SKY_PR_TITLE} inside"}}, never: "SKY_PULL"},
+		{name: "trigger var", meta: gh, nodes: sh("echo {{issue.number}}"), want: [][]string{{"in the environment as SKY_ISSUE_NUMBER when the event carries it: write ${SKY_ISSUE_NUMBER} inside"}}, never: "set when"},
+		{name: "pr number", meta: gh, nodes: sh("gh pr diff {{pull_request.number}}"), want: [][]string{{"as SKY_PR_NUMBER when the event carries it: write ${SKY_PR_NUMBER} inside"}}, never: "webhook"},
+		{name: "pr title", meta: gh, nodes: sh("echo {{pull_request.title}}"), want: [][]string{{"as SKY_PR_TITLE when the event carries it"}}, never: "webhook"},
+		{name: "pr script", meta: gh, nodes: envNode("r", uv, `print("{{pull_request.number}}")`), want: [][]string{{"as SKY_PR_NUMBER when the event carries it: read it with"}}},
+		{name: "repo has no condition", meta: gh, nodes: sh("echo {{repo.full_name}}"), want: [][]string{{"as SKY_REPO_FULL_NAME: write"}}, never: "when the event"},
+		{name: "declared has no condition", meta: gh + `params = {"issue.number": {"type": "string"}}` + "\n", nodes: sh("echo {{issue.number}}"), want: [][]string{{"as SKY_ISSUE_NUMBER: write"}}, never: "when the event"},
 		{name: "repository full name", meta: gh, nodes: sh("echo {{repository.full_name}}"), want: [][]string{{"write ${SKY_REPO_FULL_NAME} inside", "sets repo.full_name, not repository.full_name"}}},
 		{name: "repository clone url", meta: gh, nodes: sh("git clone {{repository.clone_url}}"), want: [][]string{{"write ${SKY_REPO_CLONE_URL} inside"}}},
 		{name: "bare repo", meta: gh, nodes: sh("echo {{repo}}"), want: [][]string{{"write ${SKY_REPO_FULL_NAME} inside", "sets repo.full_name, not repo)"}}},
-		{name: "payload", meta: skyEvent, nodes: sh("echo {{payload.email}}"), want: [][]string{{"write ${SKY_PAYLOAD_EMAIL} inside"}}},
+		{name: "payload", meta: skyEvent, nodes: sh("echo {{payload.email}}"), want: [][]string{{"as SKY_PAYLOAD_EMAIL: write ${SKY_PAYLOAD_EMAIL} inside"}}, never: "when the event"},
 		{name: "declared date", meta: `params.date.type = "string"` + "\n", nodes: sh("echo {{date}}"), want: [][]string{{"write ${SKY_DATE} inside"}}},
 		{name: "never set", meta: gh + skyEvent + schedule, nodes: sh("echo {{action}} {{now}} {{date}} {{time}} {{date.iso}} {{schedule.cron}} {{schedule}} {{event.name}} {{event}}")},
 		{name: "declared param beats alias", meta: gh + `params = {"pull_request.number": {"type": "string"}}` + "\n", nodes: sh("echo {{pull_request.number}}"), want: [][]string{{"write ${SKY_PULL_REQUEST_NUMBER} inside"}}, never: "SKY_PR_"},
@@ -126,13 +129,16 @@ func TestLintShellPlaceholdersGitHubVars(t *testing.T) {
 		"issue.number": "SKY_ISSUE_NUMBER", "issue.title": "SKY_ISSUE_TITLE", "issue.body": "SKY_ISSUE_BODY",
 		"check_run.name": "SKY_CHECK_RUN_NAME", "check_run.conclusion": "SKY_CHECK_RUN_CONCLUSION",
 		"check_run.html_url": "SKY_CHECK_RUN_HTML_URL", "check_run.head_sha": "SKY_CHECK_RUN_HEAD_SHA",
+		"pull_request.number": "SKY_PR_NUMBER", "pull_request.title": "SKY_PR_TITLE",
+		"pull_request.head.ref": "SKY_PULL_REQUEST_HEAD_REF", "pull_request.head.sha": "SKY_PULL_REQUEST_HEAD_SHA",
+		"pull_request.base.ref": "SKY_PULL_REQUEST_BASE_REF",
 	} {
 		if msg := first(t, name); !strings.Contains(msg, "write ${"+env+"} inside") {
 			t.Errorf("%s: %q, want ${%s}", name, msg, env)
 		}
 	}
 	for _, name := range []string{
-		"pull_request.head.ref", "sender.login", "comment.body", "label.name", "ref", "branch", "sha",
+		"pull_request.base.sha", "pull_request.body", "pull_request.head.label", "sender.login", "comment.body", "label.name", "ref", "branch", "sha",
 		"release.tag_name", "workflow.name", "issue.user", "check_run.id", "repo.name", "repository.name",
 	} {
 		msg := first(t, name)
