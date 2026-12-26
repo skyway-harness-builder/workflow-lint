@@ -278,3 +278,27 @@ func TestRun_promptOutputEnvWarningExitsZero(t *testing.T) {
 		t.Errorf("exit = %d, output = %q; want 0 with SKY-WF-119", code, got)
 	}
 }
+
+// A warning-only finding (SKY-WF-120) leaves the exit code at 0.
+func TestRun_shellPlaceholderWarningExitsZero(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "workflow.sky")
+	src := "⊕meta⊕\nname = \"shell\"\nparams.url.type = \"string\"\n⊕⊕\n\n§fetch§\nbash = \"echo {{url}}\"\n§§\n"
+	if err := os.WriteFile(file, []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := os.CreateTemp(t.TempDir(), "stdout")
+	if err != nil {
+		t.Fatal(err)
+	}
+	orig := os.Stdout
+	os.Stdout = out
+	code := run([]string{file})
+	os.Stdout = orig
+	got, err := os.ReadFile(out.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code != 0 || strings.Count(string(got), "SKY-WF-") != 1 || !strings.Contains(string(got), "SKY-WF-120") {
+		t.Errorf("exit = %d, output = %q; want 0 with only SKY-WF-120", code, got)
+	}
+}

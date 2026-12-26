@@ -124,10 +124,24 @@ Both read curl's own option syntax: bundled short flags count (`-fsS`, `-sSf`,
   workers do not inherit the runner. Bodies of bash and script nodes and command
   files are not checked.
 
+### `{{var}}` in bash and script text
+
+- `SKY-WF-120` — `{{name}}` or `{{name|filter}}` in `bash`, `bash_file`,
+  `loop.until.bash` or a script body, where `name` is a declared param, a
+  trigger var, or `item`, `item_index`, `item_total` in a `foreach` node
+  (warning). skyway never expands templates there, so the shell gets the braces.
+  The value is in the environment: `SKY_` plus the name in upper case, `.` and
+  `-` as `_`, written `"$SKY_NAME"`. On a GitHub trigger
+  `pull_request.number` and `pull_request.title` arrive as `$SKY_PR_NUMBER` and
+  `$SKY_PR_TITLE`, and no variable carries another `pull_request.*` name. Other
+  `{{…}}` text (docker, gh, helm) and bash comments are left alone. A script
+  body is checked whole, comments included, so a Python f-string that escapes
+  a brace as `{{name}}` is flagged when `name` is one of the above.
+
 ### Code allocation
 
 `SKY-WF-*` codes here are allocated in sequence; the next free one is
-`SKY-WF-120`. `SKY-WF-200`–`SKY-WF-299` are reserved for checks `skyway lint`
+`SKY-WF-121`. `SKY-WF-200`–`SKY-WF-299` are reserved for checks `skyway lint`
 runs itself (its concurrency checks are `SKY-WF-201`–`203`), so do not
 allocate in that block. Codes registered in `skyerr` (`skyerr.LintCodes`) are
 taken too; `TestLocalCodesDoNotCollideWithSkyerr` checks this repo's own codes
