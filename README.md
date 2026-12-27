@@ -35,6 +35,38 @@ mutually exclusive. Related lint codes:
   (warning, non-blocking; does not affect the exit code). shellcheck is used when
   it is on `PATH`; its absence is silent.
 
+### Shell safety
+
+Both codes are errors. A line that holds only a shell comment does not count,
+unless the script does not parse or holds a carriage return.
+
+- `SKY-WF-057`: `${env:NAME}` in a place that does not support it, `bash` and
+  `loop.until.bash` included.
+- `SKY-WF-063`: a `bash` node with `rm -r` or `rm -f`, `sudo`, a download piped
+  into a shell, or a write under `/etc/`, and no
+  `safety = "requires_permission"`.
+
+`rm -r` and `rm -f` pass `SKY-WF-063` in two cases:
+
+- Exactly one quoted file without `-r`: `rm -f "$gate"`.
+- Paths the script made itself: `"$tmp"` after `tmp=$(mktemp -d)`, also inside
+  a single-quoted `trap`. The `mktemp` must run before the remove or the trap,
+  without `-u` and without a redirect other than `2>/dev/null`.
+  The name `tmp` may stand nowhere else in the script but in plain reads
+  (`$tmp`, `${tmp%/*}`): another assignment, `local tmp`, an argument, a string
+  or a here-document that holds the word keeps the finding. Comments and the
+  `mktemp` call itself do not count, so `tmp=$(mktemp -d /tmp/x.XXXXXX)` is
+  fine. `"$tmp/sub"` does not count.
+
+The finding stays when the parser cannot show one of the two: `eval` in the
+script, the `rm` text inside a string or here-document, or a script that does
+not parse or is over 128 KB. `source`, or a command name that is not
+literal (`"$tool" run`), voids the `mktemp` case.
+
+The check looks for `rm` followed by `-r` or `-f`. Other ways to remove files
+are not reported
+([#68](https://github.com/skyway-harness-builder/workflow-lint/issues/68)).
+
 ### Bash transport (curl / retry)
 
 Semantic rules for outbound HTTP in bash nodes (inline `bash` or resolved

@@ -17,7 +17,8 @@ var destructivePatterns = []*regexp.Regexp{
 }
 
 // ValidateSafetyClass flags any bash node whose command matches a destructive
-// pattern but does not carry safety: requires_permission.
+// pattern but does not carry safety: requires_permission. Comment-only lines
+// and removes that provenRemoves shows to be safe do not count.
 func ValidateSafetyClass(wf *Workflow) []SchemaIssue {
 	if wf == nil || len(wf.Nodes) == 0 {
 		return nil
@@ -30,8 +31,16 @@ func ValidateSafetyClass(wf *Workflow) []SchemaIssue {
 		if n.Safety == "requires_permission" {
 			continue
 		}
+		var code string
+		var proven map[int]bool
 		for _, pat := range destructivePatterns {
-			if pat.MatchString(n.Bash) {
+			if !pat.MatchString(n.Bash) {
+				continue
+			}
+			if code == "" { // parse only a script that matches
+				code, proven = blankCommentLines(n.Bash), provenRemoves(n.Bash)
+			}
+			if runs(pat, n.Bash, code, proven) {
 				issues = append(issues, SchemaIssue{
 					NodeID:  n.ID,
 					Pointer: fmt.Sprintf("/nodes/%s/bash", n.ID),
@@ -43,4 +52,15 @@ func ValidateSafetyClass(wf *Workflow) []SchemaIssue {
 		}
 	}
 	return issues
+}
+
+// runs reports whether pat matches script at a place that counts. code is
+// script with its comment-only lines blanked.
+func runs(pat *regexp.Regexp, script, code string, proven map[int]bool) bool {
+	for _, m := range pat.FindAllStringIndex(script, -1) {
+		if script[m[0]] == code[m[0]] && !proven[m[0]] {
+			return true
+		}
+	}
+	return false
 }
