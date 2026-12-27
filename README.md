@@ -169,10 +169,37 @@ Both read curl's own option syntax: bundled short flags count (`-fsS`, `-sSf`,
   trigger vars and `payload.*`, and `item`, `item_index`, `item_total` in a
   `foreach` node; bash comments are left alone.
 
+### Scripts in the wrong workflow
+
+- `SKY-WF-121`: a `bash_file` script reads a `$SKY_OUTPUT_…` variable that
+  nothing in the workflow sets (error). skyway sets `SKY_OUTPUT_<ID>` per node
+  (upper case, `-` as `_`), `SKY_OUTPUT__LOOP` in a workflow with a loop, and
+  `SKY_<NAME>` per run var, so a declared param named `output_dir` gives
+  `SKY_OUTPUT_DIR`. Lint cannot see a var the workflow does not declare (`--var`
+  on a workflow without params, or `invoke.vars` into a child without them);
+  declare it as a param. A variable the script assigns itself is not reported,
+  nor is a read in a comment or in single quotes. Inline `bash` is not checked.
+  A program that replaces `bash_file` with `bash` before linting gets no
+  `SKY-WF-121`.
+- `SKY-WF-122` (warning): different `.sky` files of one lint run have
+  `bash_file` scripts that are different files with identical content. A script
+  that both workflows reach as the same file, through a link too, is not
+  reported. To copy a script on purpose, put this line in it:
+
+  ```bash
+  # sky-lint: shared
+  ```
+
+  Use the line rather than a path outside the workflow directory, which does not
+  survive `skyway library install`.
+
+Neither check finds a wrong script whose content is its own; test the workflow
+for that.
+
 ### Code allocation
 
 `SKY-WF-*` codes here are allocated in sequence; the next free one is
-`SKY-WF-121`. `SKY-WF-200`–`SKY-WF-299` are reserved for checks `skyway lint`
+`SKY-WF-123`. `SKY-WF-200`–`SKY-WF-299` are reserved for checks `skyway lint`
 runs itself (its concurrency checks are `SKY-WF-201`–`203`), so do not
 allocate in that block. Codes registered in `skyerr` (`skyerr.LintCodes`) are
 taken too; `TestLocalCodesDoNotCollideWithSkyerr` checks this repo's own codes

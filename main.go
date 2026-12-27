@@ -71,7 +71,7 @@ func run(args []string) int {
 
 	// Lint all files. Collect all diagnostics before emitting anything so that
 	// --format json emits a single flat array (not one array per file).
-	var diags []lintfmt.LintDiagnostic
+	var found []workflow.Diagnostic
 	hasToolErr := false
 
 	for _, f := range files {
@@ -81,15 +81,19 @@ func run(args []string) int {
 			hasToolErr = true
 			continue
 		}
-		for _, d := range raw {
-			diags = append(diags, lintfmt.LintDiagnostic{
-				File:     d.File,
-				Line:     d.Line,
-				Message:  d.Message,
-				Rule:     d.Code,
-				Severity: d.Severity,
-			})
-		}
+		found = append(found, raw...)
+	}
+	found = append(found, workflow.LintSharedScripts(files)...)
+
+	var diags []lintfmt.LintDiagnostic
+	for _, d := range found {
+		diags = append(diags, lintfmt.LintDiagnostic{
+			File:     d.File,
+			Line:     d.Line,
+			Message:  d.Message,
+			Rule:     d.Code,
+			Severity: d.Severity,
+		})
 	}
 
 	switch *format {
