@@ -31,8 +31,15 @@ func ValidateSafetyClass(wf *Workflow) []SchemaIssue {
 		if n.Safety == "requires_permission" {
 			continue
 		}
-		code, proven := blankCommentLines(n.Bash), provenRemoves(n.Bash)
+		var code string
+		var proven map[int]bool
 		for _, pat := range destructivePatterns {
+			if !pat.MatchString(n.Bash) {
+				continue
+			}
+			if code == "" { // parse only a script that matches
+				code, proven = blankCommentLines(n.Bash), provenRemoves(n.Bash)
+			}
 			if runs(pat, n.Bash, code, proven) {
 				issues = append(issues, SchemaIssue{
 					NodeID:  n.ID,

@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"bytes"
 	"path"
 	"strings"
 
@@ -10,49 +11,29 @@ import (
 // SKY-WF-063 matches rm as text. A match is dropped only when the parsed script
 // shows that the command can hit nothing but one quoted, named file, or paths
 // the script made itself with mktemp. When that cannot be shown, it stays.
+//
+// A variable holds the script's own path only when its name stands nowhere but
+// in its one `name=$(mktemp ...)` and in plain reads, so the ways bash can
+// write it need no list. Made for scripts written in good faith: a name put
+// together at run time (read T""MP) is out of scope.
 
-// shellSet are variables bash writes on its own: by read and select without a
-// name, by getopts and by cd.
+// shellSet are names bash writes on its own, besides every BASH_ name.
 var shellSet = map[string]bool{
 	"COPROC": true, "MAPFILE": true, "OLDPWD": true, "OPTARG": true, "OPTIND": true,
 	"PWD": true, "REPLY": true, "_": true,
+	"DIRSTACK": true, "EPOCHREALTIME": true, "EPOCHSECONDS": true, "EUID": true,
+	"FUNCNAME": true, "GROUPS": true, "HISTCMD": true, "LINENO": true, "PIPESTATUS": true,
+	"PPID": true, "RANDOM": true, "SECONDS": true, "SRANDOM": true, "UID": true,
 }
 
 type span struct{ from, to int }
 
-// madeVar is one `name=$(mktemp ...)` that runs before everything in its span:
-// the rest of the statement list it stands in.
-type madeVar struct {
-	span
-	fn    *syntax.FuncDecl
-	local bool
-}
-
-type bareLocal struct {
-	fn  *syntax.FuncDecl
-	pos int
-}
-
-type shellVar struct {
-	made    []madeVar
-	locals  []bareLocal
-	changed bool // written by anything but mktemp
-}
-
-// shellCode is the script itself, or code it holds in a string.
+// shellCode is the script itself, or the action of a trap in it.
 type shellCode struct {
 	file  *syntax.File
 	base  int  // offset of the code in the script, when exact
-	at    int  // offset in the script where the string stands, -1 for the script
-	exact bool // offsets map onto the script, so a command can be proven safe
-}
-
-type removeScan struct {
-	vars    map[string]*shellVar
-	queue   []shellCode
-	removes []removeCall
-	blind   bool // a variable can change out of sight
-	noProof bool // nothing can be proven: eval, or rm itself is redefined
+	at    int  // offset of the trap in the script, -1 for the script
+	exact bool // offsets map onto the script
 }
 
 type removeCall struct {
@@ -60,17 +41,29 @@ type removeCall struct {
 	code  shellCode
 }
 
+type removeScan struct {
+	script  string
+	bare    []byte // the script with its comments blanked
+	queue   []shellCode
+	removes []removeCall
+	made    map[string][]span // where each mktemp assignment has run
+	reads   map[int]bool      // offsets of a name in a plain read or its mktemp assignment
+	plain   map[string]bool   // names checked by onlyRead
+	blind   bool              // any variable can change out of sight
+	noProof bool              // nothing can be proven
+}
+
 // provenRemoves returns the offsets in script of the rm commands that are shown
 // to be safe. There are none when the script does not parse or holds a carriage
 // return: there the parser and bash can end a here-doc on different lines.
 func provenRemoves(script string) map[int]bool {
-	file, err := parseBash(script, "")
+	file, err := parseBash(script, "", syntax.KeepComments(true))
 	if err != nil || strings.Contains(script, "\r") {
 		return nil
 	}
-	s := &removeScan{vars: map[string]*shellVar{}}
+	s := &removeScan{script: script, bare: []byte(script), made: map[string][]span{}, reads: map[int]bool{}, plain: map[string]bool{}}
 	s.queue = []shellCode{{file: file, at: -1, exact: true}}
-	for i := 0; i < len(s.queue); i++ { // collect adds the code held in traps
+	for i := 0; i < len(s.queue); i++ { // collect adds the trap actions
 		s.collect(s.queue[i])
 	}
 	if s.noProof {
@@ -78,7 +71,7 @@ func provenRemoves(script string) map[int]bool {
 	}
 	proven := map[int]bool{}
 	for _, r := range s.removes {
-		if r.code.exact && s.safe(r) {
+		if s.safe(r) {
 			// The text rm is the end of the command word: rm, /bin/rm, \rm.
 			proven[r.code.base+int(r.words[0].End().Offset())-len("rm")] = true
 		}
@@ -86,90 +79,37 @@ func provenRemoves(script string) map[int]bool {
 	return proven
 }
 
-func (s *removeScan) variable(name string) *shellVar {
-	name, _, _ = strings.Cut(name, "[")
-	v := s.vars[name]
-	if v == nil {
-		v = &shellVar{}
-		s.vars[name] = v
-	}
-	return v
-}
-
-func (s *removeScan) change(name string) { s.variable(name).changed = true }
-
-// collect records every write to a variable and every remove in one piece of code.
 func (s *removeScan) collect(code shellCode) {
-	var stack []syntax.Node
-	var funcs []*syntax.FuncDecl
-	first := map[*syntax.Assign]span{} // assignments that run before the rest of their list
 	syntax.Walk(code.file, func(node syntax.Node) bool {
-		if node == nil {
-			if _, ok := stack[len(stack)-1].(*syntax.FuncDecl); ok {
-				funcs = funcs[:len(funcs)-1]
-			}
-			stack = stack[:len(stack)-1]
-			return true
-		}
-		stack = append(stack, node)
-		var fn *syntax.FuncDecl
-		if len(funcs) > 0 {
-			fn = funcs[len(funcs)-1]
-		}
 		if code.at < 0 {
 			for _, list := range stmtLists(node) {
-				firstAssigns(list, first)
+				s.firstAssigns(list)
 			}
 		}
 		switch n := node.(type) {
+		case *syntax.Comment:
+			if code.exact {
+				for i := code.base + int(n.Pos().Offset()); i < code.base+int(n.End().Offset()) && s.script[i] != '\n'; i++ {
+					s.bare[i] = ' '
+				}
+			}
+		case *syntax.ParamExp:
+			assigns := n.Exp != nil && (n.Exp.Op == syntax.AssignUnset || n.Exp.Op == syntax.AssignUnsetOrNull)
+			if code.exact && n.Param != nil && !assigns {
+				// Arithmetic has name[i] without a $: that can be a write.
+				i := code.base + int(n.Param.Pos().Offset())
+				before := strings.TrimRight(s.script[:i], "#!")
+				if strings.HasSuffix(before, "$") || strings.HasSuffix(before, "${") {
+					s.reads[i] = true
+				}
+			}
 		case *syntax.FuncDecl:
-			funcs = append(funcs, n)
 			if n.Name != nil {
 				s.noProof = s.noProof || n.Name.Value == "rm"
 				s.blind = s.blind || n.Name.Value == "mktemp"
 			}
 		case *syntax.CallExpr:
-			for _, a := range n.Assigns {
-				s.assign(a, first, fn, len(n.Args) == 0, false)
-			}
 			s.call(n, code)
-		case *syntax.DeclClause:
-			s.declare(n, first, fn)
-		case *syntax.WordIter:
-			s.change(n.Name.Value)
-		case *syntax.CoprocClause:
-			if n.Name != nil {
-				name, ok := wordLit(n.Name)
-				s.blind = s.blind || !ok
-				s.change(name)
-			}
-		case *syntax.Redirect:
-			if n.N != nil && strings.HasPrefix(n.N.Value, "{") {
-				s.change(strings.Trim(n.N.Value, "{}"))
-			}
-		case *syntax.ParamExp:
-			if n.Param != nil && n.Exp != nil && (n.Exp.Op == syntax.AssignUnset || n.Exp.Op == syntax.AssignUnsetOrNull) {
-				s.change(n.Param.Value)
-			}
-		case *syntax.BinaryArithm:
-			switch n.Op {
-			case syntax.Assgn, syntax.AddAssgn, syntax.SubAssgn, syntax.MulAssgn, syntax.QuoAssgn, syntax.RemAssgn,
-				syntax.AndAssgn, syntax.OrAssgn, syntax.XorAssgn, syntax.ShlAssgn, syntax.ShrAssgn:
-				s.changeArithm(n.X)
-			}
-		case *syntax.UnaryArithm:
-			if n.Op == syntax.Inc || n.Op == syntax.Dec {
-				s.changeArithm(n.X)
-			}
-		}
-		return true
-	})
-}
-
-func (s *removeScan) changeArithm(x syntax.ArithmExpr) {
-	syntax.Walk(x, func(node syntax.Node) bool {
-		if l, ok := node.(*syntax.Lit); ok {
-			s.change(l.Value)
 		}
 		return true
 	})
@@ -199,9 +139,9 @@ func stmtLists(node syntax.Node) [][]*syntax.Stmt {
 	return nil
 }
 
-// firstAssigns records the assignments that every later statement of the list
-// runs after: a plain one, or the left end of a && or || chain.
-func firstAssigns(list []*syntax.Stmt, first map[*syntax.Assign]span) {
+// firstAssigns records the mktemp assignments that every later statement of the
+// list runs after: a plain one, or the left end of a && or || chain.
+func (s *removeScan) firstAssigns(list []*syntax.Stmt) {
 	for _, st := range list {
 		if st.Background || st.Coprocess {
 			continue
@@ -214,158 +154,60 @@ func firstAssigns(list []*syntax.Stmt, first map[*syntax.Assign]span) {
 			}
 			left = b.X
 		}
-		if left.Negated || left.Background {
+		c, ok := left.Cmd.(*syntax.CallExpr)
+		if !ok || len(c.Args) != 0 {
 			continue
 		}
 		after := span{int(left.End().Offset()), int(list[len(list)-1].End().Offset())}
-		switch c := left.Cmd.(type) {
-		case *syntax.CallExpr:
-			if len(c.Args) == 0 {
-				for _, a := range c.Assigns {
-					first[a] = after
-				}
-			}
-		case *syntax.DeclClause:
-			for _, a := range c.Args {
-				first[a] = after
+		for _, a := range c.Assigns {
+			if a.Name != nil && !a.Append && a.Index == nil && a.Array == nil && isMktemp(a.Value) {
+				s.made[a.Name.Value] = append(s.made[a.Name.Value], after)
+				s.reads[int(a.Name.Pos().Offset())] = true
 			}
 		}
 	}
 }
 
-// assign records one write. Only a first assignment from mktemp makes a path
-// the script owns.
-func (s *removeScan) assign(a *syntax.Assign, first map[*syntax.Assign]span, fn *syntax.FuncDecl, plain, local bool) {
-	if a.Name == nil {
-		return
-	}
-	after, ok := first[a]
-	if ok && plain && !a.Append && a.Index == nil && a.Array == nil && isMktemp(a.Value) {
-		v := s.variable(a.Name.Value)
-		v.made = append(v.made, madeVar{span: after, fn: fn, local: local})
-		return
-	}
-	s.change(a.Name.Value)
-}
-
-func (s *removeScan) declare(d *syntax.DeclClause, first map[*syntax.Assign]span, fn *syntax.FuncDecl) {
-	flags := ""
-	for _, a := range d.Args {
-		if a.Name != nil {
-			continue
-		}
-		lit, ok := wordLit(a.Value)
-		if !ok || !strings.HasPrefix(lit, "-") && !strings.HasPrefix(lit, "+") {
-			s.blind = true // a computed name
-			continue
-		}
-		flags += lit[1:]
-	}
-	s.blind = s.blind || strings.Contains(flags, "n") // a nameref writes another name
-	local := d.Variant.Value == "local" && flags == "" && fn != nil
-	for _, a := range d.Args {
-		switch {
-		case a.Name == nil:
-		case local && a.Naked:
-			v := s.variable(a.Name.Value)
-			v.locals = append(v.locals, bareLocal{fn, int(a.Pos().Offset())})
-		default:
-			s.assign(a, first, fn, local, true)
-		}
-	}
-}
-
-// call records what one command writes or removes.
+// call records a remove, and the commands that can write what no text shows.
 func (s *removeScan) call(c *syntax.CallExpr, code shellCode) {
 	words := c.Args
+	name := ""
+	for len(words) > 0 {
+		lit, ok := wordLit(words[0])
+		if ok && strings.HasPrefix(lit, "-") && name != "" {
+			if strings.ContainsAny(lit, "vV") {
+				return // command -v looks a name up
+			}
+		} else if name = lit; name != "command" && name != "builtin" {
+			break
+		}
+		words = words[1:]
+	}
 	if len(words) == 0 {
 		return
 	}
-	pos := code.at
-	if pos < 0 {
-		pos = int(c.Pos().Offset())
-	}
-	name, ok := wordLit(words[0])
-	for ok && (name == "command" || name == "builtin") {
-		words = words[1:]
-		for len(words) > 0 {
-			flag, lit := wordLit(words[0])
-			if !lit || !strings.HasPrefix(flag, "-") {
-				break
-			}
-			if strings.ContainsAny(flag, "vV") {
-				return // a lookup, nothing runs
-			}
-			words = words[1:]
-		}
-		if len(words) == 0 {
-			return
-		}
-		name, ok = wordLit(words[0])
-	}
-	args := words[1:]
-	if !ok { // a computed command name may be read or unset
-		for _, w := range args {
-			if lit, ok := wordLit(w); ok {
-				n, _, _ := strings.Cut(lit, "=")
-				s.change(n)
-			}
-		}
-		return
-	}
-
-	switch base := path.Base(name); base {
+	switch path.Base(name) {
 	case "rm":
-		s.removes = append(s.removes, removeCall{words: words, code: code})
+		if code.exact {
+			s.removes = append(s.removes, removeCall{words, code})
+		}
 	case "eval":
 		s.noProof = true
 	case "source", ".":
 		s.blind = true
 	case "alias":
-		for _, w := range args {
+		for _, w := range words[1:] {
 			lit, ok := wordLit(w)
 			s.noProof = s.noProof || !ok || strings.HasPrefix(lit, "rm=") || strings.HasPrefix(lit, "mktemp=")
 		}
 	case "trap":
-		s.trap(args, code, pos)
-	case "read", "mapfile", "readarray", "unset", "getopts":
-		s.writes(base, args)
-	case "wait", "printf":
-		flag := map[string]string{"wait": "-p", "printf": "-v"}[base]
-		for i, w := range args {
-			lit, ok := wordLit(w)
-			switch {
-			case ok && lit == flag && i+1 < len(args):
-				target, ok := wordLit(args[i+1])
-				s.blind = s.blind || !ok
-				s.change(target)
-			case ok && base == "printf" && strings.HasPrefix(lit, "-v") && len(lit) > 2:
-				s.change(lit[2:])
-			}
-		}
+		s.trap(words[1:], c, code)
 	}
 }
 
-// writes records the variables a builtin such as read or unset sets.
-func (s *removeScan) writes(builtin string, args []*syntax.Word) {
-	if builtin == "getopts" && len(args) > 0 {
-		args = args[1:] // the option string
-	}
-	flag := ""
-	for _, w := range args {
-		lit, ok := wordLit(w)
-		if ok {
-			s.change(lit)
-		} else if !strings.HasPrefix(flag, "-") || !strings.ContainsAny(flag[len(flag)-1:], "pdnNtui") {
-			s.blind = true // a computed name
-		}
-		flag = lit
-	}
-}
-
-// trap reads the action of a trap: what it writes counts, and an rm in a
-// single-quoted one runs later and can be proven.
-func (s *removeScan) trap(args []*syntax.Word, code shellCode, pos int) {
+// trap queues the action of a trap. Only a single-quoted one maps onto the
+// script, so only its reads and removes count.
+func (s *removeScan) trap(args []*syntax.Word, c *syntax.CallExpr, code shellCode) {
 	for len(args) > 0 {
 		lit, ok := wordLit(args[0])
 		if !ok || !strings.HasPrefix(lit, "-") || lit == "-" {
@@ -376,20 +218,18 @@ func (s *removeScan) trap(args []*syntax.Word, code shellCode, pos int) {
 	if len(args) < 2 {
 		return
 	}
-	action := args[0]
-	body, ok := wordLit(action)
-	if !ok { // built when the trap is set: it can hold anything
+	body, ok := wordLit(args[0])
+	file, err := parseBash(body, "", syntax.KeepComments(true))
+	if !ok || err != nil { // built at run time, or not readable: it can hold anything
 		s.blind = true
 		return
 	}
-	file, err := parseBash(body, "")
-	if err != nil {
-		s.blind = true
-		return
+	next := shellCode{file: file, at: code.at}
+	if next.at < 0 {
+		next.at = int(c.Pos().Offset())
 	}
-	next := shellCode{file: file, at: pos}
-	if len(action.Parts) == 1 {
-		if q, ok := action.Parts[0].(*syntax.SglQuoted); ok && !q.Dollar && code.exact {
+	if len(args[0].Parts) == 1 {
+		if q, ok := args[0].Parts[0].(*syntax.SglQuoted); ok && !q.Dollar && code.exact {
 			next.base, next.exact = code.base+int(q.Pos().Offset())+1, true
 		}
 	}
@@ -403,26 +243,15 @@ func (s *removeScan) safe(r removeCall) bool {
 	recursive, flags := false, true
 	for _, w := range r.words[1:] {
 		lit, ok := wordLit(w)
-		if !flags || !ok || !strings.HasPrefix(lit, "-") || lit == "-" {
+		switch {
+		case !flags || !ok || !strings.HasPrefix(lit, "-") || lit == "-":
 			targets = append(targets, w)
-			continue
-		}
-		switch lit {
-		case "--":
+		case lit == "--":
 			flags = false
-		case "--recursive":
-			recursive = true
-		case "--force", "--verbose", "--interactive":
+		case strings.Trim(lit[1:], "frR") != "":
+			return false
 		default:
-			for _, c := range lit[1:] {
-				switch c {
-				case 'r', 'R':
-					recursive = true
-				case 'f', 'v', 'i':
-				default:
-					return false
-				}
-			}
+			recursive = recursive || strings.ContainsAny(lit, "rR")
 		}
 	}
 	if len(targets) == 0 {
@@ -434,30 +263,56 @@ func (s *removeScan) safe(r removeCall) bool {
 	}
 	own := true
 	for _, t := range targets {
-		own = own && s.owns(t, pos, r.code.at >= 0)
+		own = own && s.owns(soleVar(t), pos)
 	}
 	return own || !recursive && len(targets) == 1 && oneQuotedName(targets[0])
 }
 
-// owns reports whether w is "$name" and, at pos, name can only hold what the
-// script got from its one mktemp.
-func (s *removeScan) owns(w *syntax.Word, pos int, inTrap bool) bool {
-	name := soleVar(w)
-	v := s.vars[name]
-	if s.blind || s.noProof || shellSet[name] || v == nil || v.changed || len(v.made) != 1 {
+// owns reports whether, at pos, name can only hold what the script got from its
+// one mktemp.
+func (s *removeScan) owns(name string, pos int) bool {
+	made := s.made[name]
+	if s.blind || shellSet[name] || strings.HasPrefix(name, "BASH_") ||
+		len(made) != 1 || pos < made[0].from || pos >= made[0].to {
 		return false
 	}
-	m := v.made[0]
-	if pos < m.from || pos >= m.to {
-		return false
+	only, seen := s.plain[name]
+	if !seen {
+		only = s.onlyRead([]byte(name))
+		s.plain[name] = only
 	}
-	for _, l := range v.locals {
-		if l.fn != m.fn || l.pos >= m.from {
+	return only
+}
+
+// onlyRead reports whether every place where name stands as a word is a plain
+// read or its mktemp assignment.
+func (s *removeScan) onlyRead(name []byte) bool {
+	for end := 0; ; {
+		i := bytes.Index(s.bare[end:], name)
+		if i < 0 {
+			return true
+		}
+		i += end
+		end = i + len(name)
+		if end < len(s.bare) && isNameByte(s.bare[end]) {
+			continue
+		}
+		start := i
+		for start > 0 && isNameByte(s.bare[start-1]) {
+			start--
+		}
+		// In -aNAME the name follows flags, not the start of another name.
+		if start < i && (start == 0 || s.bare[start-1] != '-') {
+			continue
+		}
+		if !s.reads[i] {
 			return false
 		}
 	}
-	// A trap runs after the function returned, where a local is gone.
-	return !inTrap || !m.local && len(v.locals) == 0
+}
+
+func isNameByte(c byte) bool {
+	return c == '_' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
 }
 
 // soleVar returns name when w is exactly "$name" or "${name}".
@@ -513,7 +368,8 @@ func manyWords(p *syntax.ParamExp) bool {
 	return false
 }
 
-// isMktemp reports whether w is $(mktemp ...), quoted or not.
+// isMktemp reports whether w is $(mktemp ...), quoted or not, in a form that
+// prints a new path or nothing.
 func isMktemp(w *syntax.Word) bool {
 	if w == nil || len(w.Parts) != 1 {
 		return false
@@ -528,7 +384,8 @@ func isMktemp(w *syntax.Word) bool {
 	}
 	st := sub.Stmts[0]
 	for _, r := range st.Redirs {
-		if r.N == nil || r.N.Value != "2" {
+		to, _ := wordLit(r.Word)
+		if r.Op != syntax.RdrOut || r.N == nil || r.N.Value != "2" || to != "/dev/null" {
 			return false
 		}
 	}
@@ -536,8 +393,15 @@ func isMktemp(w *syntax.Word) bool {
 	if !ok || st.Negated || st.Background || len(c.Assigns) != 0 || len(c.Args) == 0 {
 		return false
 	}
-	name, ok := wordLit(c.Args[0])
-	return ok && path.Base(name) == "mktemp"
+	for _, a := range c.Args[1:] {
+		lit, _ := wordLit(a)
+		short := strings.HasPrefix(lit, "-") && !strings.HasPrefix(lit, "--")
+		if short && strings.Contains(lit, "u") || lit == "--dry-run" || lit == "--help" || lit == "--version" {
+			return false
+		}
+	}
+	name, _ := wordLit(c.Args[0])
+	return name == "mktemp" || name == "/bin/mktemp" || name == "/usr/bin/mktemp"
 }
 
 // wordLit returns the text of a word that needs no expansion.

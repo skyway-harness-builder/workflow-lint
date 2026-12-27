@@ -1,10 +1,17 @@
 package workflow
 
 import (
+	"errors"
 	"strings"
 
 	"mvdan.cc/sh/v3/syntax"
 )
+
+// maxParsed bounds what the parser is given: deep nesting overflows the stack,
+// which no caller can recover from.
+const maxParsed = 128 << 10
+
+var errTooLarge = errors.New("script too large to parse")
 
 // parseBash parses bash text and stops at the first syntax error, returning it
 // with what was parsed up to there. It is the only place in this package that
@@ -12,6 +19,9 @@ import (
 // mvdan.cc/sh v3.13.1 the recovery panics on some broken scripts, as does a
 // walk over some of the trees it returns (#58).
 func parseBash(script, name string, opts ...syntax.ParserOption) (*syntax.File, error) {
+	if len(script) > maxParsed {
+		return &syntax.File{}, errTooLarge
+	}
 	opts = append(opts, syntax.Variant(syntax.LangBash))
 	return syntax.NewParser(opts...).Parse(strings.NewReader(script), name)
 }

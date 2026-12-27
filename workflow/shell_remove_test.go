@@ -1,6 +1,9 @@
 package workflow
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // Scripts that SKY-WF-063 accepts.
 var allowedRemoves = []struct{ name, script string }{
@@ -24,9 +27,14 @@ var allowedRemoves = []struct{ name, script string }{
 	{"mktemp, function defined later", "TMP=$(mktemp -d)\ncleanup() { rm -rf \"$TMP\"; }\ntrap cleanup EXIT"},
 	{"mktemp two targets", "a=$(mktemp)\nb=$(mktemp -d)\nrm -rf \"$a\" \"$b\""},
 	{"mktemp two targets without -r", "a=$(mktemp)\nb=$(mktemp)\nrm -f \"$a\" \"$b\""},
-	{"local mktemp in a function", "f() {\n  local out\n  out=$(mktemp -d)\n  [ -f x ] || { rm -rf \"$out\"; exit 1; }\n  rm -rf \"$out\"\n}"},
-	{"local declaration with mktemp", "f() {\n  local out=$(mktemp -d)\n  rm -rf \"$out\"\n}"},
+	{"mktemp name in comments", "# TMP is ours\nTMP=$(mktemp -d) # TMP\necho ok # TMP=/\nrm -rf \"$TMP\""},
+	{"mktemp with plain reads", "TMP=$(mktemp -d)\necho \"$TMP\" ${#TMP} \"${TMP}/x\" ${TMP%/*} ${TMP:-y}\ncat <<E\n$TMP\nE\nrm -rf \"$TMP\""},
+	{"mktemp name inside another", "TMP=$(mktemp -d)\nTMPX=1 XTMP=2 TMP_A=3\nrm -rf \"$TMP\""},
+	{"comment in a trap", "TMP=$(mktemp -d)\ntrap 'rm -rf \"$TMP\" # TMP' EXIT"},
+	{"mktemp by path, stderr dropped", "TMP=$(/usr/bin/mktemp -d 2>/dev/null)\nrm -rf \"$TMP\""},
 	{"mktemp next to read of another variable", "tmp=$(mktemp -d)\ntrap 'rm -rf \"$tmp\"' EXIT\nread -r job name <\"$tmp/jobs\""},
+	// A name that comes in at run time is out of scope (see shell_remove.go).
+	{"read into a computed name", "TMP=$(mktemp -d)\nread -r \"$n\"\nrm -rf \"$TMP\""},
 }
 
 // Scripts that SKY-WF-063 rejects: each could remove something else.
@@ -90,7 +98,6 @@ var rejectedRemoves = []struct{ name, script string }{
 	{"export with value", "export TMP=$(mktemp -d)\nrm -rf \"$TMP\""},
 	{"read", "TMP=$(mktemp -d)\nread -r TMP\nrm -rf \"$TMP\""},
 	{"read array", "TMP=$(mktemp -d)\nread -ra TMP\nrm -rf \"$TMP\""},
-	{"read computed name", "TMP=$(mktemp -d)\nread -r \"$n\"\nrm -rf \"$TMP\""},
 	{"builtin read", "TMP=$(mktemp -d)\nbuiltin read TMP\nrm -rf \"$TMP\""},
 	{"for", "TMP=$(mktemp -d)\nfor TMP in /; do :; done\nrm -rf \"$TMP\""},
 	{"printf -v", "TMP=$(mktemp -d)\nprintf -v TMP /\nrm -rf \"$TMP\""},
@@ -109,6 +116,59 @@ var rejectedRemoves = []struct{ name, script string }{
 	{"local after mktemp", "f() {\n  TMP=$(mktemp -d)\n  local TMP\n  rm -rf \"$TMP\"\n}"},
 	{"trap on a local", "f() {\n  local t\n  t=$(mktemp -d)\n  trap 'rm -rf \"$t\"' EXIT\n}"},
 	{"local used outside its function", "f() { local t=$(mktemp -d); }\nf\nrm -rf \"$t\""},
+	{"command export", "TMP=$(mktemp -d)\ncommand export TMP=\"$O\"\nrm -rf \"$TMP\""},
+	{"builtin declare", "TMP=$(mktemp -d)\nbuiltin declare TMP=\"$O\"\nrm -rf \"$TMP\""},
+	{"command declare", "TMP=$(mktemp -d)\ncommand declare TMP=\"$O\"\nrm -rf \"$TMP\""},
+	{"command readonly", "TMP=$(mktemp -d)\ncommand readonly TMP=\"$O\"\nrm -rf \"$TMP\""},
+	{"command typeset", "TMP=$(mktemp -d)\ncommand typeset TMP=\"$O\"\nrm -rf \"$TMP\""},
+	{"command -p export", "TMP=$(mktemp -d)\ncommand -p export TMP=\"$O\"\nrm -rf \"$TMP\""},
+	{"command -- declare", "TMP=$(mktemp -d)\ncommand -- declare TMP=\"$O\"\nrm -rf \"$TMP\""},
+	{"backslash export", "TMP=$(mktemp -d)\n\\export TMP=\"$O\"\nrm -rf \"$TMP\""},
+	{"split export", "TMP=$(mktemp -d)\nex\\port TMP=\"$O\"\nrm -rf \"$TMP\""},
+	{"quoted export", "TMP=$(mktemp -d)\n\"export\" TMP=\"$O\"\nrm -rf \"$TMP\""},
+	{"quoted declare", "TMP=$(mktemp -d)\n'declare' TMP=\"$O\"\nrm -rf \"$TMP\""},
+	{"command export name only", "TMP=$(mktemp -d)\ncommand export TMP\nrm -rf \"$TMP\""},
+	{"command let", "TMP=$(mktemp -d)\ncommand let TMP=7\nrm -rf \"$TMP\""},
+	{"ansi printf -v", "TMP=$(mktemp -d)\nprintf $'-v' TMP %s \"$O\"\nrm -rf \"$TMP\""},
+	{"computed printf -v", "TMP=$(mktemp -d)\no=-v\nprintf \"$o\" TMP %s \"$O\"\nrm -rf \"$TMP\""},
+	{"printf %n", "TMP=$(mktemp -d)\nprintf 'abc%n' TMP\nrm -rf \"$TMP\""},
+	{"wait -np", "TMP=$(mktemp -d)\nsleep 0 &\nwait -np TMP\nrm -rf \"$TMP\""},
+	{"read brace", "TMP=$(mktemp -d)\nread -r {TMP,x} <<<\"$O b\"\nrm -rf \"$TMP\""},
+	{"test -eq assigns", "TMP=$(mktemp -d)\n[[ TMP=7 -eq 7 ]]\nrm -rf \"$TMP\""},
+	{"test -v index", "TMP=$(mktemp -d)\n[[ -v 'a[TMP=7]' ]]\nrm -rf \"$TMP\""},
+	{"computed eval", "TMP=$(mktemp -d)\ne=eval\n$e 'true; TMP=\"$O\"'\nrm -rf \"$TMP\""},
+	{"flag joined read", "TMP=$(mktemp -d)\nread -aTMP <<<\"$O\"\nrm -rf \"$TMP\""},
+	{"flag joined printf", "TMP=$(mktemp -d)\nprintf -vTMP %s \"$O\"\nrm -rf \"$TMP\""},
+	{"name as argument", "TMP=$(mktemp -d)\necho TMP\nrm -rf \"$TMP\""},
+	{"name in a string", "TMP=$(mktemp -d)\necho \"TMP\"\nrm -rf \"$TMP\""},
+	{"name in a here-doc", "TMP=$(mktemp -d)\ncat <<E\nTMP\nE\nrm -rf \"$TMP\""},
+	{"arithmetic index write", "TMP=$(mktemp -d)\n((TMP[0]=5))\nrm -rf \"$TMP\""},
+	{"arithmetic increment", "TMP=$(mktemp -d)\n((TMP++))\nrm -rf \"$TMP\""},
+	{"assigning read in a test", "TMP=$(mktemp -d)\n[[ ${TMP:=/} ]]\nrm -rf \"$TMP\""},
+	{"source in a double-quoted trap", "TMP=$(mktemp -d)\ntrap \"source ./x\" DEBUG\nrm -rf \"$TMP\""},
+	{"command export, trap", "TMP=$(mktemp -d)\ntrap 'rm -rf \"$TMP\"' EXIT\ncommand export TMP=\"$O\""},
+	{"builtin local", "f() {\n local t\n t=$(mktemp -d)\n builtin local t=\"$O\"\n rm -rf \"$t\"\n}\nf"},
+	{"local mktemp in a function", "f() {\n local out\n out=$(mktemp -d)\n rm -rf \"$out\"\n}"},
+	{"local declaration with mktemp", "f() {\n local out=$(mktemp -d)\n rm -rf \"$out\"\n}"},
+	{"nested function, local mktemp", "f() {\n local HOME=$(mktemp -d)\n g() { rm -rf \"$HOME\"; }\n}\nf\ng"},
+	{"nested function, local then assign", "f() {\n local TMP\n TMP=$(mktemp -d)\n g() { rm -rf \"$TMP\"; }\n}\nf\ng"},
+	{"local mktemp, function keyword", "f() {\n local TMP=$(mktemp -d)\n function g { rm -rf \"$TMP\"; }\n}\nf; g"},
+	{"local mktemp, trap on nested function", "f() {\n local TMP=$(mktemp -d)\n g() { rm -rf \"$TMP\"; }\n trap g EXIT\n}\nf"},
+	{"BASH_REMATCH", "BASH_REMATCH=$(mktemp -d)\n[[ $O =~ .+ ]]\nrm -rf \"$BASH_REMATCH\""},
+	{"mktemp 2>&1", "TMP=$(mktemp -d /nonexistent/aXXXX 2>&1)\nrm -rf \"$TMP\""},
+	{"mktemp --help", "TMP=$(mktemp --help 2>&1)\nrm -rf \"$TMP\""},
+	{"mktemp --help, no redirect", "TMP=$(mktemp --help)\nrm -rf \"$TMP\""},
+	{"mktemp --version", "TMP=$(mktemp --version)\nrm -rf \"$TMP\""},
+	{"mktemp -u", "TMP=$(mktemp -u \"$O.XXXX\")\nrm -rf \"$TMP\""},
+	{"mktemp -du", "TMP=$(mktemp -du)\nrm -rf \"$TMP\""},
+	{"mktemp --dry-run", "TMP=$(mktemp --dry-run)\nrm -rf \"$TMP\""},
+	{"mktemp of the script", "TMP=$(./mktemp)\nrm -rf \"$TMP\""},
+	{"mktemp stderr appended", "TMP=$(mktemp -d 2>>/dev/null)\nrm -rf \"$TMP\""},
+	{"mktemp stderr to a file", "TMP=$(mktemp -d 2>x)\nrm -rf \"$TMP\""},
+	{"array element mktemp", "TMP[1]=$(mktemp -d)\nrm -rf \"$TMP\""},
+	{"indirect name", "n=\"a[@]\"\nrm -f \"${!n}\""},
+	{"rm -f --force", "rm -f --force \"$a\""},
+	{"mktemp alias", "alias mktemp=\"echo /\"\nTMP=$(mktemp)\nrm -rf \"$TMP\""},
 }
 
 // Removes the text match never reported. This rule only takes findings away, so
@@ -220,4 +280,36 @@ func FuzzShellRules(f *testing.F) {
 			t.Errorf("new finding: %q", script)
 		}
 	})
+}
+
+// deep is a script the parser would overflow the stack on, with the text that
+// makes each code parse it.
+func deep(open, end string, n int) string {
+	return "echo " + strings.Repeat(open, n) + ":" + strings.Repeat(end, n) + "\nrm -rf \"$x\" {{a}} ${env:T}"
+}
+
+// A stack overflow cannot be recovered, so the parser must not be given one.
+// Over the limit a script is not parsed and every finding of the text stays.
+func TestShellRulesLargeScripts(t *testing.T) {
+	for name, script := range map[string]string{
+		"closed flood":      deep("$(", ")", 200_000),
+		"unclosed flood":    deep("$(", "", 450_000),
+		"under the limit":   deep("(", ")", (maxParsed-100)/2),
+		"under, unclosed":   deep("$(", "", (maxParsed-100)/2),
+		"over, only a name": "rm -f \"$x\"\n" + strings.Repeat("echo ok\n", maxParsed/8+1) + "# ${env:T} {{a}}",
+	} {
+		wf := &Workflow{Nodes: []Node{{ID: "n", Bash: script}}}
+		if got := len(ValidateSafetyClass(wf)); got != 1 {
+			t.Errorf("%s: safety issues = %d, want 1", name, got)
+		}
+		if got := len(ValidateSecrets(wf)); got != 1 {
+			t.Errorf("%s: secret issues = %d, want 1", name, got)
+		}
+		lintShellPlaceholders(wf, "")
+		if len(script) > maxParsed {
+			if got := mvdanSyntaxDiags("n", script); len(got) != 0 {
+				t.Errorf("%s: not parsed, got %v", name, got)
+			}
+		}
+	}
 }

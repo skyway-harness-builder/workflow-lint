@@ -80,7 +80,7 @@ func ValidateBashFile(wf *Workflow, wfPath string) []Diagnostic {
 // a SKY-WF-101 diagnostic for its first parse error.
 func mvdanSyntaxDiags(nodeID, script string) []Diagnostic {
 	_, err := parseBash(script, nodeID+".sh")
-	if err == nil {
+	if err == nil || errors.Is(err, errTooLarge) {
 		return nil
 	}
 	msg := fmt.Sprintf("node %q: bash syntax error: %s", nodeID, err.Error())
