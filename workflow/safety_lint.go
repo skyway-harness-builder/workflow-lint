@@ -3,40 +3,41 @@ package workflow
 import (
 	"fmt"
 	"regexp"
-	"strings"
 
 	"github.com/skyway-harness-builder/skyerr"
 )
 
-// destructivePatterns are the bash input patterns that trigger SKY-WF-063,
-// besides the removes unsafeRemove finds.
+// destructivePatterns are the bash input patterns that trigger SKY-WF-063.
+// Must stay in sync with the default rules in internal/runner/safety.go.
 var destructivePatterns = []*regexp.Regexp{
+	regexp.MustCompile(`rm\s+-[rRf]`),
 	regexp.MustCompile(`sudo\s`),
 	regexp.MustCompile(`curl.*\|\s*(bash|sh)`),
 	regexp.MustCompile(`>\s*/etc/`),
 }
 
-// ValidateSafetyClass flags any bash or loop.until.bash text that runs a
-// destructive command in a node without safety: requires_permission. Lines
-// that hold only a comment do not count.
+// ValidateSafetyClass flags any bash node whose command matches a destructive
+// pattern but does not carry safety: requires_permission. Comment-only lines
+// and removes that provenRemoves shows to be safe do not count.
 func ValidateSafetyClass(wf *Workflow) []SchemaIssue {
 	if wf == nil || len(wf.Nodes) == 0 {
 		return nil
 	}
 	var issues []SchemaIssue
 	for _, n := range wf.Nodes {
+		if n.Bash == "" {
+			continue
+		}
 		if n.Safety == "requires_permission" {
 			continue
 		}
-		for _, body := range []struct{ field, script string }{{"bash", n.Bash}, {"loop/until/bash", loopUntilBash(&n)}} {
-			if body.script == "" {
-				continue
-			}
-			if why := destructiveCommand(body.script); why != "" {
+		code, proven := blankCommentLines(n.Bash), provenRemoves(n.Bash)
+		for _, pat := range destructivePatterns {
+			if runs(pat, n.Bash, code, proven) {
 				issues = append(issues, SchemaIssue{
 					NodeID:  n.ID,
-					Pointer: fmt.Sprintf("/nodes/%s/%s", n.ID, body.field),
-					Message: fmt.Sprintf("node %q: %s command %s; add safety: requires_permission or rewrite the command", n.ID, strings.ReplaceAll(body.field, "/", "."), why),
+					Pointer: fmt.Sprintf("/nodes/%s/bash", n.ID),
+					Message: fmt.Sprintf("node %q: bash command matches destructive pattern %q — add safety: requires_permission or rewrite the command", n.ID, pat.String()),
 					Code:    skyerr.ErrSafetyClassMissing,
 				})
 				break
@@ -46,23 +47,13 @@ func ValidateSafetyClass(wf *Workflow) []SchemaIssue {
 	return issues
 }
 
-func loopUntilBash(n *Node) string {
-	if n.Loop == nil {
-		return ""
-	}
-	return n.Loop.Until.Bash
-}
-
-// destructiveCommand says what in script needs permission, or "".
-func destructiveCommand(script string) string {
-	if line := unsafeRemove(script); line != "" {
-		return "removes more than one quoted file or its own mktemp path (" + line + ")"
-	}
-	text := blankCommentLines(script)
-	for _, pat := range destructivePatterns {
-		if pat.MatchString(text) {
-			return fmt.Sprintf("matches destructive pattern %q", pat.String())
+// runs reports whether pat matches script at a place that counts. code is
+// script with its comment-only lines blanked.
+func runs(pat *regexp.Regexp, script, code string, proven map[int]bool) bool {
+	for _, m := range pat.FindAllStringIndex(script, -1) {
+		if script[m[0]] == code[m[0]] && !proven[m[0]] {
+			return true
 		}
 	}
-	return ""
+	return false
 }

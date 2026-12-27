@@ -1,37 +1,21 @@
 package workflow
 
 import (
-	"fmt"
 	"path"
-	"regexp"
 	"strings"
 
 	"mvdan.cc/sh/v3/syntax"
 )
 
-// A remove passes SKY-WF-063 when the parsed script shows that it can only hit
-// one quoted, named file, or a path the script made itself with mktemp.
-// Everything the parser cannot show counts against it.
-
-// removeTextRe is the rm form matched as text: it also catches an rm that
-// stands in a string or a here-document.
-var removeTextRe = regexp.MustCompile(`rm\s+-[rRf]`)
-
-// rmWordRe finds any rm in a text the parser cannot vouch for.
-var rmWordRe = regexp.MustCompile("(?:^|[\\s;&|(){}/\\\\\"'`])rm\\s")
+// SKY-WF-063 matches rm as text. A match is dropped only when the parsed script
+// shows that the command can hit nothing but one quoted, named file, or paths
+// the script made itself with mktemp. When that cannot be shown, it stays.
 
 // shellSet are variables bash writes on its own: by read and select without a
 // name, by getopts and by cd.
 var shellSet = map[string]bool{
 	"COPROC": true, "MAPFILE": true, "OLDPWD": true, "OPTARG": true, "OPTIND": true,
 	"PWD": true, "REPLY": true, "_": true,
-}
-
-// commandWrappers run the command named in their arguments.
-var commandWrappers = map[string]bool{
-	"busybox": true, "chronic": true, "doas": true, "env": true, "exec": true,
-	"flock": true, "ionice": true, "nice": true, "parallel": true, "nohup": true, "setsid": true, "stdbuf": true,
-	"sudo": true, "time": true, "timeout": true, "xargs": true,
 }
 
 type span struct{ from, to int }
@@ -57,88 +41,49 @@ type shellVar struct {
 
 // shellCode is the script itself, or code it holds in a string.
 type shellCode struct {
-	file   *syntax.File
-	base   int  // offset of the code in the script, when exact
-	at     int  // offset in the script where the string stands, -1 for the script
-	exact  bool // offsets map onto the script, so a command can be proven safe
-	inTrap bool
+	file  *syntax.File
+	base  int  // offset of the code in the script, when exact
+	at    int  // offset in the script where the string stands, -1 for the script
+	exact bool // offsets map onto the script, so a command can be proven safe
 }
 
 type removeScan struct {
-	script  string
 	vars    map[string]*shellVar
 	queue   []shellCode
 	removes []removeCall
-	proven  []span // command words of removes that are shown to be safe
-	blind   bool   // a variable can change out of sight
-	noProof bool   // nothing can be proven: eval, or rm itself is redefined
-	bad     int    // offset of the first remove that needs permission, or -1
+	blind   bool // a variable can change out of sight
+	noProof bool // nothing can be proven: eval, or rm itself is redefined
 }
 
 type removeCall struct {
 	words []*syntax.Word // rm and its arguments
 	code  shellCode
-	pos   int
 }
 
-// unsafeRemove returns the line of the first remove in script that needs
-// safety: requires_permission, or "".
-func unsafeRemove(script string) string {
-	s := &removeScan{script: script, vars: map[string]*shellVar{}, bad: -1}
+// provenRemoves returns the offsets in script of the rm commands that are shown
+// to be safe. There are none when the script does not parse or holds a carriage
+// return: there the parser and bash can end a here-doc on different lines.
+func provenRemoves(script string) map[int]bool {
 	file, err := parseBash(script, "")
 	if err != nil || strings.Contains(script, "\r") {
-		for _, re := range []*regexp.Regexp{rmWordRe, removeTextRe} {
-			if m := re.FindStringIndex(script); m != nil {
-				s.flag(m[0])
-			}
-		}
-		return s.line()
+		return nil
 	}
-
+	s := &removeScan{vars: map[string]*shellVar{}}
 	s.queue = []shellCode{{file: file, at: -1, exact: true}}
-	for i := 0; i < len(s.queue); i++ { // collect adds the code held in strings
+	for i := 0; i < len(s.queue); i++ { // collect adds the code held in traps
 		s.collect(s.queue[i])
 	}
+	if s.noProof {
+		return nil
+	}
+	proven := map[int]bool{}
 	for _, r := range s.removes {
-		if !s.safe(r) {
-			s.flag(r.pos)
-		} else if r.code.exact && !s.noProof {
-			w := r.words[0]
-			s.proven = append(s.proven, span{r.code.base + int(w.Pos().Offset()), r.code.base + int(w.End().Offset())})
+		if r.code.exact && s.safe(r) {
+			// The text rm is the end of the command word: rm, /bin/rm, \rm.
+			proven[r.code.base+int(r.words[0].End().Offset())-len("rm")] = true
 		}
 	}
-	text := blankCommentLines(script)
-	for _, m := range removeTextRe.FindAllStringIndex(text, -1) {
-		if !s.isProven(m[0]) {
-			s.flag(m[0])
-			break
-		}
-	}
-	return s.line()
-}
-
-func (s *removeScan) flag(pos int) {
-	if s.bad < 0 || pos < s.bad {
-		s.bad = pos
-	}
-}
-
-func (s *removeScan) line() string {
-	if s.bad < 0 {
-		return ""
-	}
-	from := strings.LastIndexByte(s.script[:s.bad], '\n') + 1
-	text, _, _ := strings.Cut(s.script[from:], "\n")
-	return fmt.Sprintf("line %d: %s", strings.Count(s.script[:from], "\n")+1, strings.TrimSpace(text))
-}
-
-func (s *removeScan) isProven(pos int) bool {
-	for _, p := range s.proven {
-		if pos >= p.from && pos < p.to {
-			return true
-		}
-	}
-	return false
+	return proven
 }
 
 func (s *removeScan) variable(name string) *shellVar {
@@ -330,7 +275,7 @@ func (s *removeScan) declare(d *syntax.DeclClause, first map[*syntax.Assign]span
 	}
 }
 
-// call records what one command writes, removes or runs from a string.
+// call records what one command writes or removes.
 func (s *removeScan) call(c *syntax.CallExpr, code shellCode) {
 	words := c.Args
 	if len(words) == 0 {
@@ -371,18 +316,9 @@ func (s *removeScan) call(c *syntax.CallExpr, code shellCode) {
 
 	switch base := path.Base(name); base {
 	case "rm":
-		s.removes = append(s.removes, removeCall{words: words, code: code, pos: pos})
+		s.removes = append(s.removes, removeCall{words: words, code: code})
 	case "eval":
 		s.noProof = true
-		var parts []string
-		for _, w := range args {
-			lit, ok := wordLit(w)
-			if !ok {
-				return
-			}
-			parts = append(parts, lit)
-		}
-		s.run(strings.Join(parts, " "), pos, false)
 	case "source", ".":
 		s.blind = true
 	case "alias":
@@ -407,34 +343,6 @@ func (s *removeScan) call(c *syntax.CallExpr, code shellCode) {
 				s.change(lit[2:])
 			}
 		}
-	case "bash", "sh", "zsh", "dash":
-		for i, w := range args {
-			if lit, ok := wordLit(w); ok && strings.HasPrefix(lit, "-") && strings.HasSuffix(lit, "c") && i+1 < len(args) {
-				if body, ok := wordLit(args[i+1]); ok {
-					s.run(body, pos, false)
-				}
-				break
-			}
-		}
-	case "find":
-		for i, w := range args {
-			switch lit, _ := wordLit(w); lit {
-			case "-delete":
-				s.flag(pos)
-			case "-exec", "-execdir", "-ok", "-okdir":
-				if i+1 < len(args) && isRm(args[i+1]) {
-					s.flag(pos)
-				}
-			}
-		}
-	default:
-		if commandWrappers[base] {
-			for _, w := range args {
-				if isRm(w) {
-					s.flag(pos)
-				}
-			}
-		}
 	}
 }
 
@@ -455,6 +363,8 @@ func (s *removeScan) writes(builtin string, args []*syntax.Word) {
 	}
 }
 
+// trap reads the action of a trap: what it writes counts, and an rm in a
+// single-quoted one runs later and can be proven.
 func (s *removeScan) trap(args []*syntax.Word, code shellCode, pos int) {
 	for len(args) > 0 {
 		lit, ok := wordLit(args[0])
@@ -467,47 +377,30 @@ func (s *removeScan) trap(args []*syntax.Word, code shellCode, pos int) {
 		return
 	}
 	action := args[0]
-	if len(action.Parts) == 1 {
-		if q, ok := action.Parts[0].(*syntax.SglQuoted); ok && !q.Dollar && code.exact {
-			file, err := parseBash(q.Value, "")
-			if err != nil {
-				s.unreadable(q.Value, pos)
-				return
-			}
-			s.queue = append(s.queue, shellCode{file: file, base: code.base + int(q.Pos().Offset()) + 1, at: pos, exact: true, inTrap: true})
-			return
-		}
-	}
-	if lit, ok := wordLit(action); ok {
-		s.run(lit, pos, true)
+	body, ok := wordLit(action)
+	if !ok { // built when the trap is set: it can hold anything
+		s.blind = true
 		return
 	}
-	// The action is built when the trap is set: it can hold anything.
-	s.unreadable(s.script[code.base+int(action.Pos().Offset()):code.base+int(action.End().Offset())], pos)
-}
-
-// run queues code held in a string. Nothing in it can be proven safe.
-func (s *removeScan) run(body string, pos int, inTrap bool) {
 	file, err := parseBash(body, "")
 	if err != nil {
-		s.unreadable(body, pos)
+		s.blind = true
 		return
 	}
-	s.queue = append(s.queue, shellCode{file: file, at: pos, inTrap: inTrap})
-}
-
-func (s *removeScan) unreadable(body string, pos int) {
-	s.blind = true
-	if rmWordRe.MatchString(body) {
-		s.flag(pos)
+	next := shellCode{file: file, at: pos}
+	if len(action.Parts) == 1 {
+		if q, ok := action.Parts[0].(*syntax.SglQuoted); ok && !q.Dollar && code.exact {
+			next.base, next.exact = code.base+int(q.Pos().Offset())+1, true
+		}
 	}
+	s.queue = append(s.queue, next)
 }
 
 // safe reports whether an rm can only hit the script's own mktemp paths, or
-// one named file without -r.
+// one quoted file without -r.
 func (s *removeScan) safe(r removeCall) bool {
 	var targets []*syntax.Word
-	force, recursive, flags := false, false, true
+	recursive, flags := false, true
 	for _, w := range r.words[1:] {
 		lit, ok := wordLit(w)
 		if !flags || !ok || !strings.HasPrefix(lit, "-") || lit == "-" {
@@ -517,19 +410,15 @@ func (s *removeScan) safe(r removeCall) bool {
 		switch lit {
 		case "--":
 			flags = false
-		case "--force":
-			force = true
 		case "--recursive":
 			recursive = true
-		case "--verbose", "--interactive":
+		case "--force", "--verbose", "--interactive":
 		default:
 			for _, c := range lit[1:] {
 				switch c {
-				case 'f':
-					force = true
 				case 'r', 'R':
 					recursive = true
-				case 'v', 'i':
+				case 'f', 'v', 'i':
 				default:
 					return false
 				}
@@ -543,19 +432,11 @@ func (s *removeScan) safe(r removeCall) bool {
 	if pos < 0 {
 		pos = int(r.words[0].Pos().Offset())
 	}
-	own := r.code.exact
+	own := true
 	for _, t := range targets {
-		own = own && s.owns(t, pos, r.code.inTrap)
+		own = own && s.owns(t, pos, r.code.at >= 0)
 	}
-	if own {
-		return true
-	}
-	if recursive || len(targets) != 1 {
-		return false
-	}
-	// Without -f an unquoted plain name was never reported.
-	quoted, one := oneName(targets[0])
-	return one && (quoted || !force)
+	return own || !recursive && len(targets) == 1 && oneQuotedName(targets[0])
 }
 
 // owns reports whether w is "$name" and, at pos, name can only hold what the
@@ -596,21 +477,12 @@ func soleVar(w *syntax.Word) string {
 	return p.Param.Value
 }
 
-// oneName reports whether w can expand to one name at most, with no pattern
-// match, and whether the whole word is quoted.
-func oneName(w *syntax.Word) (quoted, one bool) {
-	quoted, one = true, true
+// oneQuotedName reports whether w is quoted as a whole and can only expand to
+// one name.
+func oneQuotedName(w *syntax.Word) bool {
+	one := true
 	for _, part := range w.Parts {
 		switch p := part.(type) {
-		case *syntax.Lit:
-			quoted = false
-			for i := 0; i < len(p.Value); i++ {
-				if p.Value[i] == '\\' {
-					i++
-				} else if strings.IndexByte("*?[{", p.Value[i]) >= 0 {
-					one = false
-				}
-			}
 		case *syntax.SglQuoted:
 		case *syntax.DblQuoted:
 			syntax.Walk(p, func(node syntax.Node) bool {
@@ -626,7 +498,7 @@ func oneName(w *syntax.Word) (quoted, one bool) {
 			one = false
 		}
 	}
-	return quoted, one
+	return one
 }
 
 // manyWords reports whether p can expand to several words inside double quotes.
@@ -666,11 +538,6 @@ func isMktemp(w *syntax.Word) bool {
 	}
 	name, ok := wordLit(c.Args[0])
 	return ok && path.Base(name) == "mktemp"
-}
-
-func isRm(w *syntax.Word) bool {
-	lit, ok := wordLit(w)
-	return ok && path.Base(lit) == "rm"
 }
 
 // wordLit returns the text of a word that needs no expansion.

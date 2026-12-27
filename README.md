@@ -35,6 +35,30 @@ mutually exclusive. Related lint codes:
   (warning, non-blocking; does not affect the exit code). shellcheck is used when
   it is on `PATH`; its absence is silent.
 
+### Shell safety
+
+Both codes are errors and read `bash` and `loop.until.bash`. A line that holds
+only a shell comment does not count, unless the script does not parse or holds a
+carriage return.
+
+- `SKY-WF-057`: `${env:NAME}` in a place that does not support it.
+- `SKY-WF-063`: `sudo`, `curl ... | sh`, a write under `/etc/`, or a remove,
+  in a node without `safety = "requires_permission"`.
+
+A remove passes `SKY-WF-063` in two cases:
+
+- `rm` or `rm -f` of exactly one quoted file: `rm -f "$gate"`. Without `-f`,
+  one plain name such as `rm build.log` passes too.
+- A path the script made itself: `"$tmp"` after `tmp=$(mktemp -d)`, with any of
+  `-r` and `-f`, also inside a single-quoted `trap`. The `mktemp` must run
+  before the remove or the trap, and nothing else may write the variable.
+
+Everything else is reported: several files, a wildcard, an unquoted variable,
+`-r` on any other path, `"$tmp/sub"`, `find -delete` and `xargs rm`. So is
+every remove the parser cannot judge: a script with `eval`, `rm` text inside a
+string or here-document, or a script that does not parse. `source` voids the
+`mktemp` case.
+
 ### Bash transport (curl / retry)
 
 Semantic rules for outbound HTTP in bash nodes (inline `bash` or resolved

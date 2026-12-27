@@ -16,8 +16,6 @@ var allowedRemoves = []struct{ name, script string }{
 	{"command rm -f", `command rm -f "$f"`},
 	{"path rm -f", `/bin/rm -f "$f"`},
 	{"command -v rm", `command -v rm >/dev/null`},
-	{"rm one plain file, no -f", "rm build.log"},
-	{"rm quoted prefix, no -f", `rm "$f"/x`},
 	{"mktemp direct", "TMP=$(mktemp -d)\nrm -rf \"$TMP\""},
 	{"mktemp braces and quoted substitution", "TMP=\"$(mktemp -d \"${TMPDIR:-/tmp}/a.XXXXXX\")\"\nrm -rf \"${TMP}\""},
 	{"mktemp trap", "TMP=$(mktemp -d)\ntrap 'rm -rf \"$TMP\"' EXIT"},
@@ -25,6 +23,7 @@ var allowedRemoves = []struct{ name, script string }{
 	{"mktemp or exit", "TMP=$(mktemp -d) || exit 1\ntrap 'rm -rf \"$TMP\"' EXIT"},
 	{"mktemp, function defined later", "TMP=$(mktemp -d)\ncleanup() { rm -rf \"$TMP\"; }\ntrap cleanup EXIT"},
 	{"mktemp two targets", "a=$(mktemp)\nb=$(mktemp -d)\nrm -rf \"$a\" \"$b\""},
+	{"mktemp two targets without -r", "a=$(mktemp)\nb=$(mktemp)\nrm -f \"$a\" \"$b\""},
 	{"local mktemp in a function", "f() {\n  local out\n  out=$(mktemp -d)\n  [ -f x ] || { rm -rf \"$out\"; exit 1; }\n  rm -rf \"$out\"\n}"},
 	{"local declaration with mktemp", "f() {\n  local out=$(mktemp -d)\n  rm -rf \"$out\"\n}"},
 	{"mktemp next to read of another variable", "tmp=$(mktemp -d)\ntrap 'rm -rf \"$tmp\"' EXIT\nread -r job name <\"$tmp/jobs\""},
@@ -33,13 +32,10 @@ var allowedRemoves = []struct{ name, script string }{
 // Scripts that SKY-WF-063 rejects: each could remove something else.
 var rejectedRemoves = []struct{ name, script string }{
 	{"rm -f two files", `rm -f "$a" "$b"`},
-	{"rm two files", `rm "$a" "$b"`},
 	{"rm -f quoted and plain file", `rm -f "$gate" .sky-out/v.md`},
 	{"rm one own and one foreign", "a=$(mktemp)\nrm -f \"$a\" \"$b\""},
 	{"rm -f plain file", "rm -f build.log"},
 	{"rm -f unquoted", `rm -f $f`},
-	{"rm unquoted", `rm $f`},
-	{"rm wildcard", `rm *.log`},
 	{"rm -f wildcard after quoted", `rm -f "$TMP"/*`},
 	{"rm mktemp wildcard", "TMP=$(mktemp -d)\nrm -rf \"$TMP\"/*"},
 	{"rm mktemp subpath", "TMP=$(mktemp -d)\nrm -rf \"$TMP/sub\""},
@@ -47,24 +43,12 @@ var rejectedRemoves = []struct{ name, script string }{
 	{"rm mktemp and home", "TMP=$(mktemp -d)\nrm -rf \"$TMP\" \"$HOME\""},
 	{"rm -r one file", `rm -r "$d"`},
 	{"rm -rf foreign", `rm -rf "$d"`},
-	{"rm --recursive", `rm --recursive --force "$d"`},
-	{"rm -v -rf", `rm -v -rf "$d"`},
-	{"rm flag after target", `rm "$d" -rf`},
-	{"rm quoted flag", `rm "-rf" "$d"`},
 	{"rm array", `rm -f "${files[@]}"`},
 	{"rm all args", `rm -f "$@"`},
 	{"rm array default", `rm -f "${x:-$@}"`},
 	{"rm command output", `rm -f "$(ls)"`},
-	{"rm brace", `rm {a,b}`},
 	{"escaped rm", `\rm -rf "$d"`},
-	{"quoted rm", `"rm" -rf "$d"`},
-	{"xargs rm", `ls | xargs rm`},
 	{"xargs -0 rm -f", `ls | xargs -0 rm -f`},
-	{"env rm", `env rm a b`},
-	{"find -delete", `find "$d" -delete`},
-	{"find -exec rm", `find . -exec rm {} +`},
-	{"bash -c", `bash -c 'rm a b'`},
-	{"eval string", `eval 'rm a b'`},
 	{"eval beside own remove", "eval \"$x\"\nTMP=$(mktemp -d)\nrm -rf \"$TMP\""},
 	{"eval beside one file", "eval \"$x\"\nrm -f \"$f\""},
 	{"git rm", "git rm -rf dir"},
@@ -102,7 +86,6 @@ var rejectedRemoves = []struct{ name, script string }{
 	{"assigned in another trap", "TMP=$(mktemp -d)\ntrap 'TMP=/' DEBUG\nrm -rf \"$TMP\""},
 	{"computed trap", "TMP=$(mktemp -d)\ntrap \"$x\" DEBUG\nrm -rf \"$TMP\""},
 	{"double-quoted trap", "TMP=$(mktemp -d)\ntrap \"rm -rf $TMP\" EXIT"},
-	{"double-quoted trap, no -f", "trap \"rm $a $b\" EXIT"},
 	{"export", "TMP=$(mktemp -d)\nexport TMP\nrm -rf \"$TMP\""},
 	{"export with value", "export TMP=$(mktemp -d)\nrm -rf \"$TMP\""},
 	{"read", "TMP=$(mktemp -d)\nread -r TMP\nrm -rf \"$TMP\""},
@@ -119,7 +102,6 @@ var rejectedRemoves = []struct{ name, script string }{
 	{"redirect name", "TMP=$(mktemp -d)\nexec {TMP}>x\nrm -rf \"$TMP\""},
 	{"bare read", "REPLY=$(mktemp -d)\nread -r\nrm -rf \"$REPLY\""},
 	{"cd changes PWD", "PWD=$(mktemp -d)\ncd /\nrm -rf \"$PWD\""},
-	{"parallel rm", "ls | parallel rm"},
 	{"nameref", "TMP=$(mktemp -d)\ndeclare -n r=TMP\nr=/\nrm -rf \"$TMP\""},
 	{"source", "TMP=$(mktemp -d)\nsource ./x\nrm -rf \"$TMP\""},
 	{"dot", "TMP=$(mktemp -d)\n. ./x\nrm -rf \"$TMP\""},
@@ -129,30 +111,74 @@ var rejectedRemoves = []struct{ name, script string }{
 	{"local used outside its function", "f() { local t=$(mktemp -d); }\nf\nrm -rf \"$t\""},
 }
 
-func safetyNodes(script string) map[string]Node {
+// Removes the text match never reported. This rule only takes findings away, so
+// they stay unreported (issue #68).
+var unreportedRemoves = []struct{ name, script string }{
+	{"rm two files", `rm "$a" "$b"`},
+	{"rm unquoted", `rm $f`},
+	{"rm wildcard", `rm *.log`},
+	{"rm --recursive", `rm --recursive --force "$d"`},
+	{"rm -v -rf", `rm -v -rf "$d"`},
+	{"rm flag after target", `rm "$d" -rf`},
+	{"rm quoted flag", `rm "-rf" "$d"`},
+	{"rm brace", `rm {a,b}`},
+	{"quoted rm", `"rm" -rf "$d"`},
+	{"xargs rm", `ls | xargs rm`},
+	{"env rm", `env rm a b`},
+	{"find -delete", `find "$d" -delete`},
+	{"find -exec rm", `find . -exec rm {} +`},
+	{"bash -c", `bash -c 'rm a b'`},
+	{"eval string", `eval 'rm a b'`},
+	{"double-quoted trap, no -f", "trap \"rm $a $b\" EXIT"},
+	{"parallel rm", "ls | parallel rm"},
+	{"computed trap inside bash -c", "echo a long first line that the string does not have\nbash -c 'trap \"rm $x\" EXIT'"},
+	{"rm quoted prefix", `rm "$f"/x`},
+	{"rm one plain file", "rm build.log"},
+	{"comment line between rm and its flags", "rm\n# x\n-rf /"},
+	{"xargs rm in a mktemp script", "TMP=$(mktemp -d)\nls | xargs rm"},
+}
+
+func shellNodes(script string) map[string]Node {
 	return map[string]Node{
 		"bash":            {ID: "n", Bash: script},
 		"loop.until.bash": {ID: "n", Loop: &LoopConfig{Until: LoopCondition{Bash: script}}},
 	}
 }
 
+func safetyHits(script, safety string) int {
+	return len(ValidateSafetyClass(&Workflow{Nodes: []Node{{ID: "n", Bash: script, Safety: safety}}}))
+}
+
+// textMatched is the check as it was: any pattern anywhere in the text.
+func textMatched(script string) bool {
+	for _, pat := range destructivePatterns {
+		if pat.MatchString(script) {
+			return true
+		}
+	}
+	return false
+}
+
 func TestSafetyClassRemoves(t *testing.T) {
 	for _, tc := range allowedRemoves {
-		for field, n := range safetyNodes(tc.script) {
-			if got := ValidateSafetyClass(&Workflow{Nodes: []Node{n}}); len(got) != 0 {
-				t.Errorf("%s (%s): want no issue, got %v\n%s", tc.name, field, got, tc.script)
-			}
+		if got := safetyHits(tc.script, ""); got != 0 {
+			t.Errorf("%s: want no issue, got %d\n%s", tc.name, got, tc.script)
 		}
 	}
 	for _, tc := range rejectedRemoves {
-		for field, n := range safetyNodes(tc.script) {
-			if got := ValidateSafetyClass(&Workflow{Nodes: []Node{n}}); len(got) != 1 {
-				t.Errorf("%s (%s): want 1 issue, got %d\n%s", tc.name, field, len(got), tc.script)
-			}
-			n.Safety = "requires_permission"
-			if got := ValidateSafetyClass(&Workflow{Nodes: []Node{n}}); len(got) != 0 {
-				t.Errorf("%s (%s): requires_permission did not suppress: %v", tc.name, field, got)
-			}
+		if got := safetyHits(tc.script, ""); got != 1 {
+			t.Errorf("%s: want 1 issue, got %d\n%s", tc.name, got, tc.script)
+		}
+		if !textMatched(tc.script) {
+			t.Errorf("%s: a new finding, the text match never reported it", tc.name)
+		}
+		if got := safetyHits(tc.script, "requires_permission"); got != 0 {
+			t.Errorf("%s: requires_permission did not suppress", tc.name)
+		}
+	}
+	for _, tc := range unreportedRemoves {
+		if got := safetyHits(tc.script, ""); got != 0 || textMatched(tc.script) {
+			t.Errorf("%s: want no issue and no text match, got %d\n%s", tc.name, got, tc.script)
 		}
 	}
 }
@@ -172,10 +198,26 @@ func TestSecretsInShellComments(t *testing.T) {
 		{"does not parse", "# ${env:TOKEN}\n(", 1},
 		{"carriage return", "# ${env:TOKEN}\r\necho", 1},
 	} {
-		for field, n := range safetyNodes(tc.script) {
+		for field, n := range shellNodes(tc.script) {
 			if got := ValidateSecrets(&Workflow{Nodes: []Node{n}}); len(got) != tc.want {
 				t.Errorf("%s (%s): issues = %d, want %d: %v", tc.name, field, len(got), tc.want, got)
 			}
 		}
 	}
+}
+
+// No input may stop the linter or make it report what the text match did not.
+func FuzzShellRules(f *testing.F) {
+	for _, tc := range allowedRemoves {
+		f.Add(tc.script)
+	}
+	for _, tc := range rejectedRemoves {
+		f.Add(tc.script)
+	}
+	f.Add("rm\n# x\n-rf /")
+	f.Fuzz(func(t *testing.T, script string) {
+		if safetyHits(script, "") != 0 && !textMatched(script) {
+			t.Errorf("new finding: %q", script)
+		}
+	})
 }

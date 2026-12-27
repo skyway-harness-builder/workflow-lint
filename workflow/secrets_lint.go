@@ -72,8 +72,8 @@ func ValidateSecrets(wf *Workflow) []SchemaIssue {
 				}
 			}
 		}
-		if body := loopUntilBash(&n); body != "" {
-			issues = append(issues, scanOutOfScope(blankCommentLines(body), id, "/nodes/"+id+"/loop/until/bash")...)
+		if n.Loop != nil && n.Loop.Until.Bash != "" {
+			issues = append(issues, scanOutOfScope(blankCommentLines(n.Loop.Until.Bash), id, "/nodes/"+id+"/loop/until/bash")...)
 		}
 		if n.Wait != nil && n.Wait.Prompt != "" {
 			issues = append(issues, scanOutOfScope(n.Wait.Prompt, id, "/nodes/"+id+"/wait/prompt")...)
