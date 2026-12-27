@@ -184,6 +184,10 @@ func triggerVarAllowlist(wf *Workflow) func(string) bool {
 		for _, p := range []string{"repo", "repository", "issue", "pull_request", "sender", "comment", "label", "ref", "branch", "sha", "release", "workflow", "check_run"} {
 			prefixes[p] = true
 		}
+		// By exact name: the webhook sets no other pr.* var.
+		for name := range githubWebhookVars {
+			exact[name] = true
+		}
 	}
 	if wf.Trigger.SkyEvent != nil {
 		for _, p := range []string{"event", "payload"} {

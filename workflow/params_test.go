@@ -102,6 +102,31 @@ prompt = "{{issue.number}} {{repo.full_name}} {{sender.login}}"
 	}
 }
 
+// The GitHub webhook sets pr.number and pr.title, and no other pr.* name.
+func TestTemplateParamGitHubPRVars(t *testing.T) {
+	gh := "trigger.github.events = [\"pull_request.opened\"]\n"
+	for _, tt := range []struct {
+		meta, prompt string
+		want         []string // names SKY-WF-108 reports
+	}{
+		{gh, "{{pr.number}} {{pr.title}}", nil},
+		{gh, "{{pr}} {{pr.body}} {{pr.number.x}}", []string{"pr", "pr.body", "pr.number.x"}},
+		{"", "{{pr.number}} {{pr.title}}", []string{"pr.number", "pr.title"}},
+	} {
+		diags := LintBytes("pr.sky", []byte("⊕meta⊕\nname = \"pr\"\n"+tt.meta+"⊕⊕\n\n§run§\nprompt = \""+tt.prompt+"\"\n§§\n"))
+		got := codeDiags(diags, string(CodeTemplateUndeclared))
+		if len(got) != len(tt.want) {
+			t.Errorf("%q with meta %q: got %+v, want %v", tt.prompt, tt.meta, got, tt.want)
+			continue
+		}
+		for i, name := range tt.want {
+			if !strings.Contains(got[i].Message, "{{"+name+"}}") {
+				t.Errorf("finding %d = %q, want {{%s}}", i, got[i].Message, name)
+			}
+		}
+	}
+}
+
 func TestTemplateParamAllowsForeachItemVars(t *testing.T) {
 	input := `⊕meta⊕
 name = "fe"
