@@ -146,7 +146,7 @@ func LintBytes(path string, raw []byte) []Diagnostic { //nolint:funlen // sequen
 	}
 
 	var diags []Diagnostic
-	if trustIssues := ValidateBashTrust(wf); len(trustIssues) > 0 {
+	if trustIssues := ValidateBashTrust(wf, path); len(trustIssues) > 0 {
 		for _, ti := range trustIssues {
 			diags = append(diags, Diagnostic{
 				File:    path,
@@ -155,7 +155,7 @@ func LintBytes(path string, raw []byte) []Diagnostic { //nolint:funlen // sequen
 			})
 		}
 	}
-	for _, si := range ValidateSecrets(wf) {
+	for _, si := range ValidateSecrets(wf, path) {
 		code := string(si.Code)
 		if code == "" {
 			code = string(skyerr.ErrSecretUndeclared)
@@ -171,7 +171,7 @@ func LintBytes(path string, raw []byte) []Diagnostic { //nolint:funlen // sequen
 	for _, si := range ValidateOutputFormatSchema(wf) {
 		diags = append(diags, Diagnostic{File: path, Code: string(si.Code), Message: FormatSchemaIssue(si)})
 	}
-	for _, si := range ValidateSafetyClass(wf) {
+	for _, si := range ValidateSafetyClass(wf, path) {
 		diags = append(diags, Diagnostic{File: path, Code: string(si.Code), Message: FormatSchemaIssue(si)})
 	}
 	for _, si := range validateInvokeBasic(wf) {

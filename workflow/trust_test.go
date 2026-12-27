@@ -166,7 +166,7 @@ func TestValidateBashTrust(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			wf := &Workflow{Nodes: tt.nodes}
-			issues := ValidateBashTrust(wf)
+			issues := ValidateBashTrust(wf, "")
 			if len(issues) != tt.wantHits {
 				t.Fatalf("got %d issues, want %d: %+v", len(issues), tt.wantHits, issues)
 			}
@@ -178,10 +178,10 @@ func TestValidateBashTrust(t *testing.T) {
 }
 
 func TestValidateBashTrust_NilAndEmpty(t *testing.T) {
-	if got := ValidateBashTrust(nil); got != nil {
+	if got := ValidateBashTrust(nil, ""); got != nil {
 		t.Errorf("nil workflow: got %+v, want nil", got)
 	}
-	if got := ValidateBashTrust(&Workflow{}); got != nil {
+	if got := ValidateBashTrust(&Workflow{}, ""); got != nil {
 		t.Errorf("empty workflow: got %+v, want nil", got)
 	}
 }

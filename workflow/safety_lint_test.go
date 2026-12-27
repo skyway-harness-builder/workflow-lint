@@ -97,7 +97,7 @@ func TestValidateSafetyClass(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			wf := &Workflow{Nodes: tc.nodes}
-			issues := ValidateSafetyClass(wf)
+			issues := ValidateSafetyClass(wf, "")
 			if len(issues) != tc.wantHits {
 				t.Errorf("issues = %d, want %d: %v", len(issues), tc.wantHits, issues)
 				return
