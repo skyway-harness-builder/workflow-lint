@@ -21,10 +21,12 @@ const (
 // sharedScriptRe is the line that says a script is copied on purpose.
 var sharedScriptRe = regexp.MustCompile(`(?m)^[ \t]*# sky-lint: shared[ \t\r]*$`)
 
-// lintScriptOutputReads flags a bash_file script that reads SKY_OUTPUT_<ID>
-// when no node of the workflow maps to <ID> (SKY-WF-121). skyway sets one such
-// variable per node (runner outputsAsEnv) and, inside a loop, SKY_OUTPUT__LOOP.
-// A caller that puts the script into bash and drops bash_file gets no finding.
+// lintScriptOutputReads flags a bash_file script that reads a SKY_OUTPUT_ name
+// that nothing in the workflow sets (SKY-WF-121). skyway sets SKY_OUTPUT_<ID>
+// per node (runner outputsAsEnv), SKY_OUTPUT__LOOP inside a loop, and SKY_<KEY>
+// per run var (VarsAsEnv), so a param named output_dir gives SKY_OUTPUT_DIR.
+// Lint sees only the declared vars. A caller that puts the script into bash and
+// drops bash_file gets no finding.
 func lintScriptOutputReads(wf *Workflow, wfPath string) []Diagnostic {
 	set := map[string]bool{}
 	for i := range wf.Nodes {
@@ -33,6 +35,10 @@ func lintScriptOutputReads(wf *Workflow, wfPath string) []Diagnostic {
 		if n.Loop != nil {
 			set["SKY_OUTPUT__LOOP"] = true
 		}
+	}
+
+	for name := range wf.Params {
+		set["SKY_"+SanitizeVarKey(name)] = true
 	}
 
 	wfDir := filepath.Dir(wfPath)
@@ -92,6 +98,17 @@ func outputReads(script string) []string {
 			if !x.Naked && x.Name != nil {
 				assigned[x.Name.Value] = true
 			}
+		case *syntax.BinaryArithm:
+			switch x.Op {
+			case syntax.Assgn, syntax.AddAssgn, syntax.SubAssgn, syntax.MulAssgn, syntax.QuoAssgn,
+				syntax.RemAssgn, syntax.AndAssgn, syntax.OrAssgn, syntax.XorAssgn, syntax.ShlAssgn,
+				syntax.ShrAssgn, syntax.AndBoolAssgn, syntax.OrBoolAssgn, syntax.XorBoolAssgn, syntax.PowAssgn:
+				assigned[arithmName(x.X)] = true
+			}
+		case *syntax.UnaryArithm:
+			if x.Op == syntax.Inc || x.Op == syntax.Dec {
+				assigned[arithmName(x.X)] = true
+			}
 		case *syntax.WordIter:
 			assigned[x.Name.Value] = true
 		case *syntax.CallExpr:
@@ -104,10 +121,21 @@ func outputReads(script string) []string {
 	return slices.DeleteFunc(reads, func(name string) bool { return assigned[name] })
 }
 
+// arithmName is the variable that an arithmetic operand names, or "".
+func arithmName(e syntax.ArithmExpr) string {
+	if w, ok := e.(*syntax.Word); ok {
+		return w.Lit()
+	}
+	return ""
+}
+
 // builtinAssigns returns the words of a command that may name a variable it
-// assigns: any argument of read, mapfile, readarray and getopts, and the one
-// after printf -v.
+// assigns: any argument of read, mapfile, readarray and getopts, and the name
+// that printf -v takes, also behind builtin or command.
 func builtinAssigns(args []*syntax.Word) []string {
+	for len(args) > 0 && (args[0].Lit() == "builtin" || args[0].Lit() == "command") {
+		args = args[1:]
+	}
 	if len(args) == 0 {
 		return nil
 	}
@@ -115,22 +143,50 @@ func builtinAssigns(args []*syntax.Word) []string {
 	case "read", "mapfile", "readarray", "getopts":
 		names := make([]string, 0, len(args)-1)
 		for _, a := range args[1:] {
-			names = append(names, a.Lit())
+			names = append(names, unquotedLit(a))
 		}
 		return names
 	case "printf":
 		if len(args) > 2 && args[1].Lit() == "-v" {
-			return []string{args[2].Lit()}
+			return []string{unquotedLit(args[2])}
+		}
+		if len(args) > 1 {
+			if name, ok := strings.CutPrefix(args[1].Lit(), "-v"); ok {
+				return []string{name}
+			}
 		}
 	}
 	return nil
 }
 
+// unquotedLit is the text of a word that is one literal, quoted or not.
+func unquotedLit(w *syntax.Word) string {
+	if len(w.Parts) == 1 {
+		switch p := w.Parts[0].(type) {
+		case *syntax.SglQuoted:
+			return p.Value
+		case *syntax.DblQuoted:
+			if len(p.Parts) == 1 {
+				if l, ok := p.Parts[0].(*syntax.Lit); ok {
+					return l.Value
+				}
+			}
+		}
+	}
+	return w.Lit()
+}
+
 // scriptUse is one bash_file script as one workflow refers to it.
 type scriptUse struct {
-	workflow string // the .sky path as given
-	script   string // the script path as the workflow reaches it
-	resolved string // the script path with symlinks resolved
+	workflow string      // the .sky path as given
+	script   string      // the script path as the workflow reaches it
+	file     os.FileInfo // the file behind script, for os.SameFile
+}
+
+// hasFile reports whether files holds file under any of its names: a link of
+// either kind, or another letter case where the file system ignores it.
+func hasFile(files []os.FileInfo, file os.FileInfo) bool {
+	return slices.ContainsFunc(files, func(f os.FileInfo) bool { return os.SameFile(f, file) })
 }
 
 // LintSharedScripts warns when different .sky files of one lint run have
@@ -138,14 +194,14 @@ type scriptUse struct {
 // (SKY-WF-122), once per content. A "# sky-lint: shared" line silences it.
 // Files it cannot read or parse are left to Lint.
 func LintSharedScripts(paths []string) []Diagnostic {
-	seen := map[string]bool{}
+	var seen []os.FileInfo // the .sky files
 	byContent := map[string][]scriptUse{}
 	for _, path := range slices.Sorted(slices.Values(paths)) {
-		sky := resolvedPath(path)
-		if seen[sky] {
+		sky, err := os.Stat(path)
+		if err != nil || hasFile(seen, sky) {
 			continue
 		}
-		seen[sky] = true
+		seen = append(seen, sky)
 		raw, err := os.ReadFile(path)
 		if err != nil {
 			continue
@@ -154,7 +210,7 @@ func LintSharedScripts(paths []string) []Diagnostic {
 		if err != nil {
 			continue
 		}
-		used := map[string]bool{} // two nodes may run the same file
+		var used []os.FileInfo // two nodes may run the same file
 		for i := range wf.Nodes {
 			script := wf.Nodes[i].BashFile
 			if script == "" {
@@ -163,16 +219,16 @@ func LintSharedScripts(paths []string) []Diagnostic {
 			if !filepath.IsAbs(script) {
 				script = filepath.Join(filepath.Dir(path), script)
 			}
-			resolved := resolvedPath(script)
-			if used[resolved] {
+			file, err := os.Stat(script)
+			if err != nil || hasFile(used, file) {
 				continue
 			}
-			used[resolved] = true
+			used = append(used, file)
 			content, err := os.ReadFile(script)
 			if err != nil || sharedScriptRe.Match(content) {
 				continue
 			}
-			byContent[string(content)] = append(byContent[string(content)], scriptUse{path, script, resolved})
+			byContent[string(content)] = append(byContent[string(content)], scriptUse{path, script, file})
 		}
 	}
 
@@ -182,7 +238,7 @@ func LintSharedScripts(paths []string) []Diagnostic {
 		// differs in both.
 		first := uses[0]
 		if !slices.ContainsFunc(uses, func(u scriptUse) bool { return u.workflow != first.workflow }) ||
-			!slices.ContainsFunc(uses, func(u scriptUse) bool { return u.resolved != first.resolved }) {
+			!slices.ContainsFunc(uses, func(u scriptUse) bool { return !os.SameFile(u.file, first.file) }) {
 			continue
 		}
 		names := make([]string, len(uses))
@@ -199,18 +255,4 @@ func LintSharedScripts(paths []string) []Diagnostic {
 	}
 	slices.SortFunc(diags, func(a, b Diagnostic) int { return strings.Compare(a.Message, b.Message) })
 	return diags
-}
-
-// resolvedPath is path made absolute with symlinks resolved, or path itself
-// where that fails.
-func resolvedPath(path string) string {
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return path
-	}
-	resolved, err := filepath.EvalSymlinks(abs)
-	if err != nil {
-		return abs
-	}
-	return resolved
 }

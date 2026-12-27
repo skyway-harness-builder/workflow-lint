@@ -139,15 +139,19 @@ Both read curl's own option syntax: bundled short flags count (`-fsS`, `-sSf`,
 
 ### Scripts in the wrong workflow
 
-- `SKY-WF-121`: a `bash_file` script reads `$SKY_OUTPUT_<ID>` and no node of
-  the workflow maps to `<ID>` (error). The names skyway sets are one per node
-  (upper case, `-` as `_`), plus `SKY_OUTPUT__LOOP` in a workflow with a loop.
-  A variable the script assigns itself is not reported, nor is a read in a
-  comment or in single quotes. Inline `bash` is not checked. A program that
-  replaces `bash_file` with `bash` before linting gets no `SKY-WF-121`.
+- `SKY-WF-121`: a `bash_file` script reads a `$SKY_OUTPUT_…` variable that
+  nothing in the workflow sets (error). skyway sets `SKY_OUTPUT_<ID>` per node
+  (upper case, `-` as `_`), `SKY_OUTPUT__LOOP` in a workflow with a loop, and
+  `SKY_<NAME>` per run var, so a declared param named `output_dir` gives
+  `SKY_OUTPUT_DIR`. Lint cannot see a var the workflow does not declare (`--var`
+  on a workflow without params, or `invoke.vars` into a child without them);
+  declare it as a param. A variable the script assigns itself is not reported,
+  nor is a read in a comment or in single quotes. Inline `bash` is not checked.
+  A program that replaces `bash_file` with `bash` before linting gets no
+  `SKY-WF-121`.
 - `SKY-WF-122` (warning): different `.sky` files of one lint run have
   `bash_file` scripts that are different files with identical content. A script
-  that both workflows reach as the same file, through a symlink too, is not
+  that both workflows reach as the same file, through a link too, is not
   reported. To copy a script on purpose, put this line in it:
 
   ```bash

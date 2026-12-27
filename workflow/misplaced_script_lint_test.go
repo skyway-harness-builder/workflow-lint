@@ -32,10 +32,23 @@ func TestLintScriptOutputReads(t *testing.T) {
 	loop := envNode("again", "bash = \"echo\"\nloop.until.bash = \"true\"", "")
 	tests := []struct {
 		name   string
+		meta   string   // added to the meta block
 		nodes  []string // added to the check node
 		script string
 		want   []string // variables reported
 	}{
+		// skyway sets SKY_<KEY> per var, so these params give SKY_OUTPUT_ names.
+		{name: "declared param", meta: "params.output_dir.type = \"string\"\n", script: `echo "$SKY_OUTPUT_DIR"`},
+		{name: "declared param with a dash", meta: "params.Output-dir.type = \"string\"\n", script: `echo "$SKY_OUTPUT_DIR"`},
+		{name: "another param", meta: "params.output_dir.type = \"string\"\n", script: `echo "$SKY_OUTPUT_FILE"`, want: []string{"SKY_OUTPUT_FILE"}},
+		{name: "quoted read name", script: "read -r \"SKY_OUTPUT_A\" 'SKY_OUTPUT_B'\necho $SKY_OUTPUT_A $SKY_OUTPUT_B"},
+		{name: "quoted printf -v name", script: "printf -v \"SKY_OUTPUT_A\" x\necho $SKY_OUTPUT_A"},
+		{name: "printf -vNAME", script: "printf -vSKY_OUTPUT_A x\necho $SKY_OUTPUT_A"},
+		{name: "builtin and command read", script: "builtin read -r SKY_OUTPUT_A\ncommand read -r SKY_OUTPUT_B\necho $SKY_OUTPUT_A $SKY_OUTPUT_B"},
+		{name: "arithmetic command", script: "(( SKY_OUTPUT_A = 1 ))\n(( SKY_OUTPUT_B += 1 ))\n(( SKY_OUTPUT_C++ ))\n(( --SKY_OUTPUT_D ))\necho $SKY_OUTPUT_A $SKY_OUTPUT_B $SKY_OUTPUT_C $SKY_OUTPUT_D"},
+		{name: "let", script: "let SKY_OUTPUT_A=1\necho $SKY_OUTPUT_A"},
+		{name: "arithmetic for", script: "for ((SKY_OUTPUT_A=0; SKY_OUTPUT_A<1; SKY_OUTPUT_A++)); do echo $SKY_OUTPUT_A; done"},
+		{name: "arithmetic comparison assigns nothing", script: "(( SKY_OUTPUT_A == 1 ))\necho $SKY_OUTPUT_A", want: []string{"SKY_OUTPUT_A"}},
 		{name: "dollar", script: `echo "$SKY_OUTPUT_REVIEW"`, want: []string{"SKY_OUTPUT_REVIEW"}},
 		{name: "braces with default", script: `echo "${SKY_OUTPUT_REVIEW:-none}"`, want: []string{"SKY_OUTPUT_REVIEW"}},
 		{name: "once per script, in order", script: "echo $SKY_OUTPUT_B ${#SKY_OUTPUT_A}\necho $SKY_OUTPUT_B", want: []string{"SKY_OUTPUT_B", "SKY_OUTPUT_A"}},
@@ -60,8 +73,15 @@ func TestLintScriptOutputReads(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := t.TempDir()
 			writeFiles(t, dir, map[string]string{"check.sh": "#!/bin/bash\n" + tt.script + "\n"})
-			raw := scriptWorkflow(append([]string{check}, tt.nodes...)...)
-			got := codeDiags(LintBytes(filepath.Join(dir, "workflow.sky"), []byte(raw)), "SKY-WF-121")
+			raw := strings.Replace(scriptWorkflow(append([]string{check}, tt.nodes...)...), "⊕⊕", tt.meta+"⊕⊕", 1)
+			diags := LintBytes(filepath.Join(dir, "workflow.sky"), []byte(raw))
+			// A workflow that fails an earlier check never reaches SKY-WF-121.
+			for _, d := range diags {
+				if d.Severity == "" && d.Code != "SKY-WF-121" {
+					t.Fatalf("unexpected blocking diagnostic: %+v", d)
+				}
+			}
+			got := codeDiags(diags, "SKY-WF-121")
 			if len(got) != len(tt.want) {
 				t.Fatalf("got %+v, want %v", got, tt.want)
 			}
@@ -109,7 +129,8 @@ func TestLintSharedScripts(t *testing.T) {
 	tests := []struct {
 		name  string
 		files map[string]string
-		links map[string]string // new path -> old path
+		links map[string]string // new path -> old path, symlinked
+		hard  map[string]string // new path -> old path, hard linked
 		lint  []string
 		want  [][]string // per finding, the files it names, in order
 	}{
@@ -167,6 +188,27 @@ func TestLintSharedScripts(t *testing.T) {
 			lint:  []string{"a/w.sky", "b/w.sky"},
 		},
 		{
+			name:  "hard linked script",
+			files: map[string]string{"a/w.sky": one, "a/check.sh": body, "b/w.sky": one},
+			hard:  map[string]string{"b/check.sh": "a/check.sh"},
+			lint:  []string{"a/w.sky", "b/w.sky"},
+		},
+		// Where the file system tells the cases apart, the other spelling is a
+		// missing file, and there is no finding either.
+		{
+			name: "one script, two letter cases",
+			files: map[string]string{
+				"check.sh": body, "a/w.sky": outside,
+				"b/w.sky": scriptWorkflow(envNode("check", `bash_file = "../Check.sh"`, "")),
+			},
+			lint: []string{"a/w.sky", "b/w.sky"},
+		},
+		{
+			name:  "one workflow, two letter cases",
+			files: map[string]string{"a/w.sky": two, "a/check.sh": body, "a/copy.sh": body},
+			lint:  []string{"a/w.sky", "A/w.sky"},
+		},
+		{
 			name:  "unreadable workflow and missing script",
 			files: map[string]string{"a/w.sky": one, "b/w.sky": "nonsense"},
 			lint:  []string{"a/w.sky", "b/w.sky", "c/w.sky"},
@@ -183,6 +225,11 @@ func TestLintSharedScripts(t *testing.T) {
 				}
 				if err := os.Symlink(abs, link); err != nil {
 					t.Skip("no symlinks:", err)
+				}
+			}
+			for link, old := range tt.hard {
+				if err := os.Link(old, link); err != nil {
+					t.Skip("no hard links:", err)
 				}
 			}
 			got := LintSharedScripts(tt.lint)
