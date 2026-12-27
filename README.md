@@ -37,27 +37,29 @@ mutually exclusive. Related lint codes:
 
 ### Shell safety
 
-Both codes are errors and read `bash` and `loop.until.bash`. A line that holds
-only a shell comment does not count, unless the script does not parse or holds a
-carriage return.
+Both codes are errors. A line that holds only a shell comment does not count,
+unless the script does not parse or holds a carriage return.
 
-- `SKY-WF-057`: `${env:NAME}` in a place that does not support it.
-- `SKY-WF-063`: `sudo`, `curl ... | sh`, a write under `/etc/`, or a remove,
-  in a node without `safety = "requires_permission"`.
+- `SKY-WF-057`: `${env:NAME}` in a place that does not support it, `bash` and
+  `loop.until.bash` included.
+- `SKY-WF-063`: a `bash` node with `rm -r` or `rm -f`, `sudo`, a download piped
+  into a shell, or a write under `/etc/`, and no
+  `safety = "requires_permission"`.
 
-A remove passes `SKY-WF-063` in two cases:
+`rm -r` and `rm -f` pass `SKY-WF-063` in two cases:
 
-- `rm` or `rm -f` of exactly one quoted file: `rm -f "$gate"`. Without `-f`,
-  one plain name such as `rm build.log` passes too.
-- A path the script made itself: `"$tmp"` after `tmp=$(mktemp -d)`, with any of
-  `-r` and `-f`, also inside a single-quoted `trap`. The `mktemp` must run
-  before the remove or the trap, and nothing else may write the variable.
+- Exactly one quoted file without `-r`: `rm -f "$gate"`.
+- Paths the script made itself: `"$tmp"` after `tmp=$(mktemp -d)`, also inside
+  a single-quoted `trap`. The `mktemp` must run before the remove or the trap,
+  and nothing else may write the variable. `"$tmp/sub"` does not count.
 
-Everything else is reported: several files, a wildcard, an unquoted variable,
-`-r` on any other path, `"$tmp/sub"`, `find -delete` and `xargs rm`. So is
-every remove the parser cannot judge: a script with `eval`, `rm` text inside a
-string or here-document, or a script that does not parse. `source` voids the
-`mktemp` case.
+The finding stays when the parser cannot show one of the two: `eval` in the
+script, the `rm` text inside a string or here-document, or a script that does
+not parse. `source` voids the `mktemp` case.
+
+The check looks for `rm` followed by `-r` or `-f`. Other ways to remove files
+are not reported
+([#68](https://github.com/skyway-harness-builder/workflow-lint/issues/68)).
 
 ### Bash transport (curl / retry)
 
