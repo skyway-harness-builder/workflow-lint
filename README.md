@@ -54,12 +54,14 @@ unless the script does not parse or holds a carriage return.
   without `-u` and without a redirect other than `2>/dev/null`.
   The name `tmp` may stand nowhere else in the script but in plain reads
   (`$tmp`, `${tmp%/*}`): another assignment, `local tmp`, an argument, a string
-  or a here-document that holds the word keeps the finding. Comments do not
-  count. `"$tmp/sub"` does not count.
+  or a here-document that holds the word keeps the finding. Comments and the
+  `mktemp` call itself do not count, so `tmp=$(mktemp -d /tmp/x.XXXXXX)` is
+  fine. `"$tmp/sub"` does not count.
 
 The finding stays when the parser cannot show one of the two: `eval` in the
 script, the `rm` text inside a string or here-document, or a script that does
-not parse or is over 128 KB. `source` voids the `mktemp` case.
+not parse or is over 128 KB. `source`, or a command name that is not
+literal (`"$tool" run`), voids the `mktemp` case.
 
 The check looks for `rm` followed by `-r` or `-f`. Other ways to remove files
 are not reported

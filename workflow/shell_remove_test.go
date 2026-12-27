@@ -33,6 +33,8 @@ var allowedRemoves = []struct{ name, script string }{
 	{"comment in a trap", "TMP=$(mktemp -d)\ntrap 'rm -rf \"$TMP\" # TMP' EXIT"},
 	{"mktemp by path, stderr dropped", "TMP=$(/usr/bin/mktemp -d 2>/dev/null)\nrm -rf \"$TMP\""},
 	{"mktemp next to read of another variable", "tmp=$(mktemp -d)\ntrap 'rm -rf \"$tmp\"' EXIT\nread -r job name <\"$tmp/jobs\""},
+	{"name in the path of its own mktemp", "tmp=$(mktemp -d /tmp/x.XXXXXX)\nrm -rf \"$tmp\""},
+	{"name in the TMPDIR path of its own mktemp", "tmp=$(mktemp -d \"${TMPDIR:-/tmp}/x.XXXXXX\")\ntrap 'rm -rf \"$tmp\"' EXIT"},
 	// A name that comes in at run time is out of scope (see shell_remove.go).
 	{"read into a computed name", "TMP=$(mktemp -d)\nread -r \"$n\"\nrm -rf \"$TMP\""},
 }
@@ -137,6 +139,11 @@ var rejectedRemoves = []struct{ name, script string }{
 	{"test -eq assigns", "TMP=$(mktemp -d)\n[[ TMP=7 -eq 7 ]]\nrm -rf \"$TMP\""},
 	{"test -v index", "TMP=$(mktemp -d)\n[[ -v 'a[TMP=7]' ]]\nrm -rf \"$TMP\""},
 	{"computed eval", "TMP=$(mktemp -d)\ne=eval\n$e 'true; TMP=\"$O\"'\nrm -rf \"$TMP\""},
+	{"computed command can be source", "TMP=$(mktemp -d)\ns=source\n$s ./env.sh\nrm -rf \"$TMP\""},
+	{"name outside the mktemp path", "tmp=$(mktemp -d /tmp/x.XXXXXX)\nls /tmp\nrm -rf \"$tmp\""},
+	{"name in the path of another mktemp", "tmp=$(mktemp -d)\nother=$(mktemp -d /tmp/x.XXXXXX)\nrm -rf \"$tmp\""},
+	// The action is not one single-quoted word, so its offsets are not the script's.
+	{"trap read offset is not a script offset", ": ${TMP:=/}\nTMP=$(mktemp -d)\ntrap ': ${y}'\"\" DEBUG\nrm -rf \"$TMP\""},
 	{"flag joined read", "TMP=$(mktemp -d)\nread -aTMP <<<\"$O\"\nrm -rf \"$TMP\""},
 	{"flag joined printf", "TMP=$(mktemp -d)\nprintf -vTMP %s \"$O\"\nrm -rf \"$TMP\""},
 	{"name as argument", "TMP=$(mktemp -d)\necho TMP\nrm -rf \"$TMP\""},

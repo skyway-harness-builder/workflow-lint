@@ -28,6 +28,10 @@ var shellSet = map[string]bool{
 
 type span struct{ from, to int }
 
+// madeVar is one name=$(mktemp ...). The value runs in a subshell, before the
+// name is set, so the name may stand in it.
+type madeVar struct{ value, after span }
+
 // shellCode is the script itself, or the action of a trap in it.
 type shellCode struct {
 	file  *syntax.File
@@ -46,11 +50,11 @@ type removeScan struct {
 	bare    []byte // the script with its comments blanked
 	queue   []shellCode
 	removes []removeCall
-	made    map[string][]span // where each mktemp assignment has run
-	reads   map[int]bool      // offsets of a name in a plain read or its mktemp assignment
-	plain   map[string]bool   // names checked by onlyRead
-	blind   bool              // any variable can change out of sight
-	noProof bool              // nothing can be proven
+	made    map[string][]madeVar // the mktemp assignments of each name
+	reads   map[int]bool         // offsets of a name in a plain read or its mktemp assignment
+	plain   map[string]bool      // names checked by onlyRead
+	blind   bool                 // any variable can change out of sight
+	noProof bool                 // nothing can be proven
 }
 
 // provenRemoves returns the offsets in script of the rm commands that are shown
@@ -61,7 +65,7 @@ func provenRemoves(script string) map[int]bool {
 	if err != nil || strings.Contains(script, "\r") {
 		return nil
 	}
-	s := &removeScan{script: script, bare: []byte(script), made: map[string][]span{}, reads: map[int]bool{}, plain: map[string]bool{}}
+	s := &removeScan{script: script, bare: []byte(script), made: map[string][]madeVar{}, reads: map[int]bool{}, plain: map[string]bool{}}
 	s.queue = []shellCode{{file: file, at: -1, exact: true}}
 	for i := 0; i < len(s.queue); i++ { // collect adds the trap actions
 		s.collect(s.queue[i])
@@ -161,7 +165,8 @@ func (s *removeScan) firstAssigns(list []*syntax.Stmt) {
 		after := span{int(left.End().Offset()), int(list[len(list)-1].End().Offset())}
 		for _, a := range c.Assigns {
 			if a.Name != nil && !a.Append && a.Index == nil && a.Array == nil && isMktemp(a.Value) {
-				s.made[a.Name.Value] = append(s.made[a.Name.Value], after)
+				value := span{int(a.Value.Pos().Offset()), int(a.Value.End().Offset())}
+				s.made[a.Name.Value] = append(s.made[a.Name.Value], madeVar{value, after})
 				s.reads[int(a.Name.Pos().Offset())] = true
 			}
 		}
@@ -184,6 +189,10 @@ func (s *removeScan) call(c *syntax.CallExpr, code shellCode) {
 		words = words[1:]
 	}
 	if len(words) == 0 {
+		return
+	}
+	if name == "" {
+		s.blind = true // a computed command name can be source
 		return
 	}
 	switch path.Base(name) {
@@ -273,20 +282,20 @@ func (s *removeScan) safe(r removeCall) bool {
 func (s *removeScan) owns(name string, pos int) bool {
 	made := s.made[name]
 	if s.blind || shellSet[name] || strings.HasPrefix(name, "BASH_") ||
-		len(made) != 1 || pos < made[0].from || pos >= made[0].to {
+		len(made) != 1 || pos < made[0].after.from || pos >= made[0].after.to {
 		return false
 	}
 	only, seen := s.plain[name]
 	if !seen {
-		only = s.onlyRead([]byte(name))
+		only = s.onlyRead([]byte(name), made[0].value)
 		s.plain[name] = only
 	}
 	return only
 }
 
 // onlyRead reports whether every place where name stands as a word is a plain
-// read or its mktemp assignment.
-func (s *removeScan) onlyRead(name []byte) bool {
+// read, its mktemp assignment or a part of that mktemp call.
+func (s *removeScan) onlyRead(name []byte, value span) bool {
 	for end := 0; ; {
 		i := bytes.Index(s.bare[end:], name)
 		if i < 0 {
@@ -305,7 +314,7 @@ func (s *removeScan) onlyRead(name []byte) bool {
 		if start < i && (start == 0 || s.bare[start-1] != '-') {
 			continue
 		}
-		if !s.reads[i] {
+		if !s.reads[i] && (i < value.from || i >= value.to) {
 			return false
 		}
 	}
