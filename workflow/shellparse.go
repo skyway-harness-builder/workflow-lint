@@ -15,3 +15,29 @@ func parseBash(script, name string, opts ...syntax.ParserOption) (*syntax.File, 
 	opts = append(opts, syntax.Variant(syntax.LangBash))
 	return syntax.NewParser(opts...).Parse(strings.NewReader(script), name)
 }
+
+// blankCommentLines blanks each comment that stands alone on its line and keeps
+// the line breaks: it never runs. A # line in a here-doc or a string is not a
+// comment and stays. A script that does not parse is returned whole, and so is
+// one with a carriage return: there the parser and bash can end a here-doc on
+// different lines.
+func blankCommentLines(script string) string {
+	file, err := parseBash(script, "", syntax.KeepComments(true))
+	if err != nil || strings.Contains(script, "\r") {
+		return script
+	}
+	out := []byte(script)
+	syntax.Walk(file, func(node syntax.Node) bool {
+		if c, ok := node.(*syntax.Comment); ok {
+			start := int(c.Pos().Offset())
+			lineStart := strings.LastIndexByte(script[:start], '\n') + 1
+			if strings.TrimLeft(script[lineStart:start], " \t") == "" {
+				for i := start; i < int(c.End().Offset()) && out[i] != '\n'; i++ {
+					out[i] = ' '
+				}
+			}
+		}
+		return true
+	})
+	return string(out)
+}
