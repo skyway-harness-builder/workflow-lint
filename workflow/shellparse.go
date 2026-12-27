@@ -41,7 +41,7 @@ func blankCommentLines(script string) string {
 			start := int(c.Pos().Offset())
 			lineStart := strings.LastIndexByte(script[:start], '\n') + 1
 			if strings.TrimLeft(script[lineStart:start], " \t") == "" {
-				for i := start; i < int(c.End().Offset()); i++ {
+				for i := start; i < int(c.End().Offset()) && out[i] != '\n'; i++ {
 					out[i] = ' '
 				}
 			}

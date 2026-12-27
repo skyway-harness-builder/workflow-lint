@@ -173,9 +173,13 @@ func TestShellRulesBashFileComments(t *testing.T) {
 }
 
 func TestBlankCommentLinesKeepsLines(t *testing.T) {
-	in := "# one\necho a # two\n\t# three\necho b\n"
-	want := "     \necho a # two\n\t       \necho b\n"
-	if got := blankCommentLines(in); got != want {
-		t.Fatalf("got %q, want %q", got, want)
+	for in, want := range map[string]string{
+		"# one\necho a # two\n\t# three\necho b\n": "     \necho a # two\n\t       \necho b\n",
+		// The parser counts the newline after a trailing backslash into the comment.
+		"# a \\\nrm -rf x\n": "     \nrm -rf x\n",
+	} {
+		if got := blankCommentLines(in); got != want {
+			t.Errorf("%q: got %q, want %q", in, got, want)
+		}
 	}
 }
