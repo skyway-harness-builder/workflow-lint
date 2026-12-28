@@ -302,3 +302,67 @@ func TestRun_shellPlaceholderWarningExitsZero(t *testing.T) {
 		t.Errorf("exit = %d, output = %q; want 0 with only SKY-WF-120", code, got)
 	}
 }
+
+// writeTree writes each file of files under dir.
+func writeTree(t *testing.T, dir string, files map[string]string) {
+	t.Helper()
+	for rel, content := range files {
+		full := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// runStdout runs the CLI and returns its exit code and standard output.
+func runStdout(t *testing.T, args ...string) (int, string) {
+	t.Helper()
+	out, err := os.CreateTemp(t.TempDir(), "stdout")
+	if err != nil {
+		t.Fatal(err)
+	}
+	orig := os.Stdout
+	os.Stdout = out
+	code := run(args)
+	os.Stdout = orig
+	got, err := os.ReadFile(out.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return code, string(got)
+}
+
+const oneScriptWorkflow = "⊕meta⊕\nname = \"w\"\n⊕⊕\n\n§check§\nbash_file = \"./check.sh\"\n§§\n"
+
+// SKY-WF-121 is an error.
+func TestRun_unknownOutputReadExitsOne(t *testing.T) {
+	dir := t.TempDir()
+	writeTree(t, dir, map[string]string{
+		"workflow.sky": oneScriptWorkflow,
+		"check.sh":     "#!/bin/bash\necho \"$SKY_OUTPUT_REVIEW\"\n",
+	})
+	code, got := runStdout(t, filepath.Join(dir, "workflow.sky"))
+	if code != 1 || !strings.Contains(got, "SKY-WF-121") {
+		t.Errorf("exit = %d, output = %q; want 1 with SKY-WF-121", code, got)
+	}
+}
+
+// SKY-WF-122 is a warning, and every output format carries it.
+func TestRun_sharedScriptWarns(t *testing.T) {
+	dir := t.TempDir()
+	writeTree(t, dir, map[string]string{
+		"a/workflow.sky": oneScriptWorkflow,
+		"a/check.sh":     "#!/bin/bash\necho ok\n",
+		"b/workflow.sky": oneScriptWorkflow,
+		"b/check.sh":     "#!/bin/bash\necho ok\n",
+	})
+	for _, format := range []string{"text", "json", "sarif"} {
+		code, got := runStdout(t, "--format", format, filepath.Join(dir, "*", "workflow.sky"))
+		if code != 0 || !strings.Contains(got, "SKY-WF-122") {
+			t.Errorf("%s: exit = %d, output = %q; want 0 with SKY-WF-122", format, code, got)
+		}
+	}
+}

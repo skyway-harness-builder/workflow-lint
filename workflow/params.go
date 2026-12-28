@@ -288,6 +288,8 @@ func workflowLintCodes() []skyerr.LintCode {
 		{Code: string(CodeRunnerInvalid), Description: "node.runner has an unsupported value (valid: claude, skylence)"},
 		{Code: codePromptOutputEnv, Description: "SKY_OUTPUT_<ID> in a prompt or a field skyway resolves or shows itself stays literal"},
 		{Code: codeShellPlaceholder, Description: "{{var}} in bash or script text stays literal (use the SKY_ env var)"},
+		{Code: codeUnknownOutputRead, Description: "a bash_file script reads SKY_OUTPUT_<ID> of no node in its workflow"},
+		{Code: codeSharedScript, Description: "workflows have identical bash_file scripts in different files"},
 	} {
 		if !seen[c.Code] {
 			codes = append(codes, c)

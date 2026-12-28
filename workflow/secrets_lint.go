@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"strings"
 
 	"github.com/skyway-harness-builder/skyerr"
 )
@@ -64,7 +65,7 @@ func ValidateSecrets(wf *Workflow, wfPath string) []SchemaIssue {
 			if n.BashFile != "" {
 				where += " (" + n.BashFile + ")"
 			}
-			issues = append(issues, scanOutOfScopeAt(script, id, pointer, where)...)
+			issues = append(issues, scanOutOfScopeAt(envCode(script), id, pointer, where)...)
 		}
 		if n.SystemPrompt != "" {
 			issues = append(issues, scanOutOfScope(n.SystemPrompt, id, "/nodes/"+id+"/system_prompt")...)
@@ -82,7 +83,7 @@ func ValidateSecrets(wf *Workflow, wfPath string) []SchemaIssue {
 			}
 		}
 		if n.Loop != nil && n.Loop.Until.Bash != "" {
-			issues = append(issues, scanOutOfScope(n.Loop.Until.Bash, id, "/nodes/"+id+"/loop/until/bash")...)
+			issues = append(issues, scanOutOfScope(envCode(n.Loop.Until.Bash), id, "/nodes/"+id+"/loop/until/bash")...)
 		}
 		if n.Wait != nil && n.Wait.Prompt != "" {
 			issues = append(issues, scanOutOfScope(n.Wait.Prompt, id, "/nodes/"+id+"/wait/prompt")...)
@@ -100,6 +101,15 @@ func ValidateSecrets(wf *Workflow, wfPath string) []SchemaIssue {
 	}
 
 	return issues
+}
+
+// envCode is script with its comment-only lines blanked. It parses only a
+// script that holds a reference.
+func envCode(script string) string {
+	if !strings.Contains(script, "${env:") {
+		return script
+	}
+	return blankCommentLines(script)
 }
 
 // scanInScope checks a string from an allowed location (mcp_servers, http fields).

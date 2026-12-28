@@ -183,3 +183,36 @@ func TestBlankCommentLinesKeepsLines(t *testing.T) {
 		}
 	}
 }
+
+// The rules of #65 hold for a bash_file script as they do for inline bash. Each
+// row has no finding, or one, only because of the rule it names.
+func TestShellRulesBashFileAllowances(t *testing.T) {
+	// Over maxParsed nothing is parsed, so no rule can take a finding away.
+	padding := strings.Repeat("echo ok\n", maxParsed/8+1)
+	rows := []struct {
+		name   string
+		script string
+		want   []string
+	}{
+		{"own mktemp path", "tmp=$(mktemp -d)\ntrap 'rm -rf \"$tmp\"' EXIT\n", nil},
+		{"one quoted file", "rm -f \"$gate\"\n", nil},
+		{"comment only lines", "# rm -rf x ${env:TOKEN}\ntrue\n", nil},
+		{"own mktemp path over the size limit", "tmp=$(mktemp -d)\nrm -rf \"$tmp\"\n" + padding, []string{"063"}},
+		{"one quoted file over the size limit", "rm -f \"$gate\"\n" + padding, []string{"063"}},
+		{"comment only lines over the size limit", "# rm -rf x ${env:TOKEN}\n" + padding, []string{"057", "063"}},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			path, _ := writeScriptWorkflow(t, map[string]string{"f.sh": row.script}, "")
+			wf := &Workflow{Nodes: []Node{{ID: "r", BashFile: "f.sh"}}}
+			var got []string
+			if len(ValidateSecrets(wf, path)) > 0 {
+				got = append(got, "057")
+			}
+			if len(ValidateSafetyClass(wf, path)) > 0 {
+				got = append(got, "063")
+			}
+			wantFindings(t, got, row.want...)
+		})
+	}
+}

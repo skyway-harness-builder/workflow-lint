@@ -35,6 +35,38 @@ mutually exclusive. Related lint codes:
   (warning, non-blocking; does not affect the exit code). shellcheck is used when
   it is on `PATH`; its absence is silent.
 
+### Shell safety
+
+Both codes are errors. A line that holds only a shell comment does not count,
+unless the script does not parse or holds a carriage return.
+
+- `SKY-WF-057`: `${env:NAME}` in a place that does not support it, `bash`,
+  `bash_file` scripts and `loop.until.bash` included.
+- `SKY-WF-063`: a `bash` or `bash_file` node with `rm -r` or `rm -f`, `sudo`, a download piped
+  into a shell, or a write under `/etc/`, and no
+  `safety = "requires_permission"`.
+
+`rm -r` and `rm -f` pass `SKY-WF-063` in two cases:
+
+- Exactly one quoted file without `-r`: `rm -f "$gate"`.
+- Paths the script made itself: `"$tmp"` after `tmp=$(mktemp -d)`, also inside
+  a single-quoted `trap`. The `mktemp` must run before the remove or the trap,
+  without `-u` and without a redirect other than `2>/dev/null`.
+  The name `tmp` may stand nowhere else in the script but in plain reads
+  (`$tmp`, `${tmp%/*}`): another assignment, `local tmp`, an argument, a string
+  or a here-document that holds the word keeps the finding. Comments and the
+  `mktemp` call itself do not count, so `tmp=$(mktemp -d /tmp/x.XXXXXX)` is
+  fine. `"$tmp/sub"` does not count.
+
+The finding stays when the parser cannot show one of the two: `eval` in the
+script, the `rm` text inside a string or here-document, or a script that does
+not parse or is over 128 KB. `source`, or a command name that is not
+literal (`"$tool" run`), voids the `mktemp` case.
+
+The check looks for `rm` followed by `-r` or `-f`. Other ways to remove files
+are not reported
+([#68](https://github.com/skyway-harness-builder/workflow-lint/issues/68)).
+
 ### Bash transport (curl / retry)
 
 Semantic rules for outbound HTTP in bash nodes (inline `bash` or resolved
@@ -137,10 +169,37 @@ Both read curl's own option syntax: bundled short flags count (`-fsS`, `-sSf`,
   trigger vars and `payload.*`, and `item`, `item_index`, `item_total` in a
   `foreach` node; bash comments are left alone.
 
+### Scripts in the wrong workflow
+
+- `SKY-WF-121`: a `bash_file` script reads a `$SKY_OUTPUT_…` variable that
+  nothing in the workflow sets (error). skyway sets `SKY_OUTPUT_<ID>` per node
+  (upper case, `-` as `_`), `SKY_OUTPUT__LOOP` in a workflow with a loop, and
+  `SKY_<NAME>` per run var, so a declared param named `output_dir` gives
+  `SKY_OUTPUT_DIR`. Lint cannot see a var the workflow does not declare (`--var`
+  on a workflow without params, or `invoke.vars` into a child without them);
+  declare it as a param. A variable the script assigns itself is not reported,
+  nor is a read in a comment or in single quotes. Inline `bash` is not checked.
+  A program that replaces `bash_file` with `bash` before linting gets no
+  `SKY-WF-121`.
+- `SKY-WF-122` (warning): different `.sky` files of one lint run have
+  `bash_file` scripts that are different files with identical content. A script
+  that both workflows reach as the same file, through a link too, is not
+  reported. To copy a script on purpose, put this line in it:
+
+  ```bash
+  # sky-lint: shared
+  ```
+
+  Use the line rather than a path outside the workflow directory, which does not
+  survive `skyway library install`.
+
+Neither check finds a wrong script whose content is its own; test the workflow
+for that.
+
 ### Code allocation
 
 `SKY-WF-*` codes here are allocated in sequence; the next free one is
-`SKY-WF-121`. `SKY-WF-200`–`SKY-WF-299` are reserved for checks `skyway lint`
+`SKY-WF-123`. `SKY-WF-200`–`SKY-WF-299` are reserved for checks `skyway lint`
 runs itself (its concurrency checks are `SKY-WF-201`–`203`), so do not
 allocate in that block. Codes registered in `skyerr` (`skyerr.LintCodes`) are
 taken too; `TestLocalCodesDoNotCollideWithSkyerr` checks this repo's own codes

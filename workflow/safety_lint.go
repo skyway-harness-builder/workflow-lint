@@ -19,8 +19,9 @@ var destructivePatterns = []*regexp.Regexp{
 
 // ValidateSafetyClass flags any bash node whose command, inline or in its
 // bash_file script, matches a destructive pattern but does not carry
-// safety: requires_permission. wfPath resolves relative bash_file paths, as in
-// ValidateBashFile.
+// safety: requires_permission. Comment-only lines and removes that
+// provenRemoves shows to be safe do not count. wfPath resolves relative
+// bash_file paths, as in ValidateBashFile.
 func ValidateSafetyClass(wf *Workflow, wfPath string) []SchemaIssue {
 	if wf == nil || len(wf.Nodes) == 0 {
 		return nil
@@ -35,8 +36,16 @@ func ValidateSafetyClass(wf *Workflow, wfPath string) []SchemaIssue {
 		if !ok {
 			continue
 		}
+		var code string
+		var proven map[int]bool
 		for _, pat := range destructivePatterns {
-			if pat.MatchString(script) {
+			if !pat.MatchString(script) {
+				continue
+			}
+			if code == "" { // parse only a script that matches
+				code, proven = blankCommentLines(script), provenRemoves(script)
+			}
+			if runs(pat, script, code, proven) {
 				issues = append(issues, SchemaIssue{
 					NodeID:  n.ID,
 					Pointer: fmt.Sprintf("/nodes/%s/%s", n.ID, field),
@@ -48,4 +57,15 @@ func ValidateSafetyClass(wf *Workflow, wfPath string) []SchemaIssue {
 		}
 	}
 	return issues
+}
+
+// runs reports whether pat matches script at a place that counts. code is
+// script with its comment-only lines blanked.
+func runs(pat *regexp.Regexp, script, code string, proven map[int]bool) bool {
+	for _, m := range pat.FindAllStringIndex(script, -1) {
+		if script[m[0]] == code[m[0]] && !proven[m[0]] {
+			return true
+		}
+	}
+	return false
 }
