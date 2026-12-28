@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"path/filepath"
 	"regexp"
 	"strings"
 )
@@ -30,21 +31,25 @@ var trustSinkRe = regexp.MustCompile(`(?m)(?:^|[\s;&|])(?:eval|source|\.|bash\s+
 // how `sky lint` already behaves elsewhere and avoids heavy shell parsing.
 var commentRe = regexp.MustCompile(`#[^\n]*`)
 
-// ValidateBashTrust flags bash bodies that funnel prompt-node output into a
-// shell sink (`eval`, `source`, `bash -c`, `sh -c`, `.`). Prompt-node output is
+// ValidateBashTrust flags bash bodies and bash_file scripts that funnel
+// prompt-node output into a shell sink (`eval`, `source`, `bash -c`, `sh -c`, `.`).
+// Prompt-node output is
 // authored by Claude at run time and must not be treated as trusted code — it
 // must be treated as untrusted data. This lint rule catches the pattern
 // statically before the workflow ever runs.
 //
 // The check is deliberately heuristic:
-//   - iterate every node that carries shell text (Bash body or Loop.Until.Bash),
+//   - iterate every node that carries shell text (Bash body, bash_file script
+//     or Loop.Until.Bash),
 //   - scan for any sink token at a statement boundary,
 //   - if a sink is present, scan for any SKY_OUTPUT_<PROMPT_NODE> env reference,
 //   - flag the pair. One flag per offending node/body.
 //
 // Only prompt and command nodes are "untrusted sources" — bash/http/eval outputs
 // are author-controlled and already trusted by the bash node that consumes them.
-func ValidateBashTrust(wf *Workflow) []SchemaIssue {
+//
+// wfPath resolves relative bash_file paths, as in ValidateBashFile.
+func ValidateBashTrust(wf *Workflow, wfPath string) []SchemaIssue {
 	if wf == nil || len(wf.Nodes) == 0 {
 		return nil
 	}
@@ -54,14 +59,15 @@ func ValidateBashTrust(wf *Workflow) []SchemaIssue {
 		return nil
 	}
 
+	wfDir := filepath.Dir(wfPath)
 	var issues []SchemaIssue
 	for _, n := range wf.Nodes {
-		if body := n.Bash; body != "" {
+		if body, field, label, ok := shellRuleText(&n, wfDir); ok {
 			if hit := scanBashTrust(body, promptEnvKeys); hit != "" {
 				issues = append(issues, SchemaIssue{
 					NodeID:  n.ID,
-					Pointer: "/nodes/" + n.ID + "/bash",
-					Message: "bash sink (" + hit + ") receives $" + firstMatchedEnvKey(body, promptEnvKeys) + " from a prompt/command node — treat prompt output as data, not code",
+					Pointer: "/nodes/" + n.ID + "/" + field,
+					Message: label + " sink (" + hit + ") receives $" + firstMatchedEnvKey(body, promptEnvKeys) + " from a prompt/command node \u2014 treat prompt output as data, not code",
 				})
 				continue
 			}
@@ -72,7 +78,7 @@ func ValidateBashTrust(wf *Workflow) []SchemaIssue {
 				issues = append(issues, SchemaIssue{
 					NodeID:  n.ID,
 					Pointer: "/nodes/" + n.ID + "/loop/until/bash",
-					Message: "loop.until.bash sink (" + hit + ") receives $" + firstMatchedEnvKey(body, promptEnvKeys) + " from a prompt/command node — treat prompt output as data, not code",
+					Message: "loop.until.bash sink (" + hit + ") receives $" + firstMatchedEnvKey(body, promptEnvKeys) + " from a prompt/command node \u2014 treat prompt output as data, not code",
 				})
 			}
 		}

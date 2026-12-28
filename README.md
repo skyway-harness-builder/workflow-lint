@@ -40,9 +40,9 @@ mutually exclusive. Related lint codes:
 Both codes are errors. A line that holds only a shell comment does not count,
 unless the script does not parse or holds a carriage return.
 
-- `SKY-WF-057`: `${env:NAME}` in a place that does not support it, `bash` and
-  `loop.until.bash` included.
-- `SKY-WF-063`: a `bash` node with `rm -r` or `rm -f`, `sudo`, a download piped
+- `SKY-WF-057`: `${env:NAME}` in a place that does not support it, `bash`,
+  `bash_file` scripts and `loop.until.bash` included.
+- `SKY-WF-063`: a `bash` or `bash_file` node with `rm -r` or `rm -f`, `sudo`, a download piped
   into a shell, or a write under `/etc/`, and no
   `safety = "requires_permission"`.
 

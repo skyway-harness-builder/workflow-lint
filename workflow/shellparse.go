@@ -26,6 +26,16 @@ func parseBash(script, name string, opts ...syntax.ParserOption) (*syntax.File, 
 	return syntax.NewParser(opts...).Parse(strings.NewReader(script), name)
 }
 
+// shellRuleText returns the shell text of n that SKY-WF-048, 057 and 063 read,
+// the node field that holds it and the name messages give it.
+func shellRuleText(n *Node, wfDir string) (text, field, label string, ok bool) {
+	text, ok = resolveBashScript(n, wfDir)
+	if n.BashFile == "" {
+		return text, "bash", "bash", ok
+	}
+	return text, "bash_file", "bash_file " + n.BashFile, ok
+}
+
 // blankCommentLines blanks each comment that stands alone on its line and keeps
 // the line breaks: it never runs. A # line in a here-doc or a string is not a
 // comment and stays. A script that does not parse is returned whole, and so is

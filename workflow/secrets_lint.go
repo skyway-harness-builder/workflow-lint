@@ -3,6 +3,7 @@ package workflow
 import (
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -19,7 +20,9 @@ var secretLintRe = regexp.MustCompile(`\$\{(\w+):([^}]*)\}`)
 //     eval/loop.until.bash/wait.prompt/approval.prompt/step.prompt)
 //
 // Allowed locations: mcp_servers values, http.url, http.body, http.headers values.
-func ValidateSecrets(wf *Workflow) []SchemaIssue {
+// A bash_file script counts as bash; wfPath resolves its relative path, as in
+// ValidateBashFile.
+func ValidateSecrets(wf *Workflow, wfPath string) []SchemaIssue {
 	if wf == nil {
 		return nil
 	}
@@ -39,6 +42,7 @@ func ValidateSecrets(wf *Workflow) []SchemaIssue {
 	}
 
 	// --- DAG nodes ---
+	wfDir := filepath.Dir(wfPath)
 	for _, n := range wf.Nodes {
 		id := n.ID
 
@@ -55,8 +59,13 @@ func ValidateSecrets(wf *Workflow) []SchemaIssue {
 		if n.Prompt != "" {
 			issues = append(issues, scanOutOfScope(n.Prompt, id, "/nodes/"+id+"/prompt")...)
 		}
-		if n.Bash != "" {
-			issues = append(issues, scanOutOfScope(envCode(n.Bash), id, "/nodes/"+id+"/bash")...)
+		if script, field, _, ok := shellRuleText(&n, wfDir); ok {
+			pointer := "/nodes/" + id + "/" + field
+			where := pointer
+			if n.BashFile != "" {
+				where += " (" + n.BashFile + ")"
+			}
+			issues = append(issues, scanOutOfScopeAt(envCode(script), id, pointer, where)...)
 		}
 		if n.SystemPrompt != "" {
 			issues = append(issues, scanOutOfScope(n.SystemPrompt, id, "/nodes/"+id+"/system_prompt")...)
@@ -143,6 +152,11 @@ func scanInScope(s, nodeID, pointer string, declared map[string]bool) []SchemaIs
 
 // scanOutOfScope flags any ${env:NAME} ref found in an unsupported location.
 func scanOutOfScope(s, nodeID, pointer string) []SchemaIssue {
+	return scanOutOfScopeAt(s, nodeID, pointer, pointer)
+}
+
+// scanOutOfScopeAt is scanOutOfScope with the location its message names.
+func scanOutOfScopeAt(s, nodeID, pointer, where string) []SchemaIssue {
 	if s == "" {
 		return nil
 	}
@@ -159,7 +173,7 @@ func scanOutOfScope(s, nodeID, pointer string) []SchemaIssue {
 		seen[name] = true
 		issues = append(issues, SchemaIssue{
 			NodeID: nodeID, Pointer: pointer,
-			Message: fmt.Sprintf("${env:%s} is not supported in %s — use mcp_servers or http node headers/url/body", name, pointer),
+			Message: fmt.Sprintf("${env:%s} is not supported in %s \u2014 use mcp_servers or http node headers/url/body", name, where),
 			Code:    skyerr.ErrSecretOutOfScope,
 		})
 	}

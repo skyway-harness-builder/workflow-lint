@@ -206,7 +206,7 @@ func TestValidateSecrets(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			issues := ValidateSecrets(tc.wf)
+			issues := ValidateSecrets(tc.wf, "")
 			if tc.wantNone {
 				if len(issues) != 0 {
 					t.Errorf("expected no issues, got %d: %v", len(issues), issues)

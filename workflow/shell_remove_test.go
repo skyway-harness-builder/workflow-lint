@@ -213,7 +213,7 @@ func shellNodes(script string) map[string]Node {
 }
 
 func safetyHits(script, safety string) int {
-	return len(ValidateSafetyClass(&Workflow{Nodes: []Node{{ID: "n", Bash: script, Safety: safety}}}))
+	return len(ValidateSafetyClass(&Workflow{Nodes: []Node{{ID: "n", Bash: script, Safety: safety}}}, ""))
 }
 
 // textMatched is the check as it was: any pattern anywhere in the text.
@@ -266,7 +266,7 @@ func TestSecretsInShellComments(t *testing.T) {
 		{"carriage return", "# ${env:TOKEN}\r\necho", 1},
 	} {
 		for field, n := range shellNodes(tc.script) {
-			if got := ValidateSecrets(&Workflow{Nodes: []Node{n}}); len(got) != tc.want {
+			if got := ValidateSecrets(&Workflow{Nodes: []Node{n}}, ""); len(got) != tc.want {
 				t.Errorf("%s (%s): issues = %d, want %d: %v", tc.name, field, len(got), tc.want, got)
 			}
 		}
@@ -306,10 +306,10 @@ func TestShellRulesLargeScripts(t *testing.T) {
 		"over, only a name": "rm -f \"$x\"\n" + strings.Repeat("echo ok\n", maxParsed/8+1) + "# ${env:T} {{a}}",
 	} {
 		wf := &Workflow{Nodes: []Node{{ID: "n", Bash: script}}}
-		if got := len(ValidateSafetyClass(wf)); got != 1 {
+		if got := len(ValidateSafetyClass(wf, "")); got != 1 {
 			t.Errorf("%s: safety issues = %d, want 1", name, got)
 		}
-		if got := len(ValidateSecrets(wf)); got != 1 {
+		if got := len(ValidateSecrets(wf, "")); got != 1 {
 			t.Errorf("%s: secret issues = %d, want 1", name, got)
 		}
 		lintShellPlaceholders(wf, "")
