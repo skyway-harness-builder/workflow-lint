@@ -156,6 +156,23 @@ Both read curl's own option syntax: bundled short flags count (`-fsS`, `-sSf`,
   workers do not inherit the runner. Bodies of bash and script nodes and command
   files are not checked.
 
+### Output fields that `output_format` does not have
+
+- `SKY-WF-123`: `$id.output.field` names a field that is not in the
+  `output_format` of node `id`. skyway leaves such a reference as literal text.
+  The message lists the known fields. Nested paths are checked too.
+
+  | `output_format` of the node | finding |
+  | --- | --- |
+  | `"additionalProperties": false`, or the value is not an object (text, a list) | error |
+  | has `properties` and no `additionalProperties` | warning, because JSON Schema then allows other fields |
+  | `"additionalProperties": true` or a schema, or no `properties` | none |
+  | uses `$ref`, `allOf`, `anyOf`, `oneOf`, `if` or `patternProperties` | none |
+
+  Checked where skyway fills in `$id.output`: the first row of the `SKY-WF-119`
+  table. Command files are not checked, nor are references to a `foreach` node,
+  whose output is a list of answers.
+
 ### `{{var}}` in bash and script text
 
 - `SKY-WF-120` (warning) — skyway does not expand `{{name}}` in `bash`,
@@ -199,7 +216,7 @@ for that.
 ### Code allocation
 
 `SKY-WF-*` codes here are allocated in sequence; the next free one is
-`SKY-WF-123`. `SKY-WF-200`–`SKY-WF-299` are reserved for checks `skyway lint`
+`SKY-WF-124`. `SKY-WF-200`–`SKY-WF-299` are reserved for checks `skyway lint`
 runs itself (its concurrency checks are `SKY-WF-201`–`203`), so do not
 allocate in that block. Codes registered in `skyerr` (`skyerr.LintCodes`) are
 taken too; `TestLocalCodesDoNotCollideWithSkyerr` checks this repo's own codes
