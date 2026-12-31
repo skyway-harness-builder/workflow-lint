@@ -290,6 +290,7 @@ func workflowLintCodes() []skyerr.LintCode {
 		{Code: codeShellPlaceholder, Description: "{{var}} in bash or script text stays literal (use the SKY_ env var)"},
 		{Code: codeUnknownOutputRead, Description: "a bash_file script reads SKY_OUTPUT_<ID> of no node in its workflow"},
 		{Code: codeSharedScript, Description: "workflows have identical bash_file scripts in different files"},
+		{Code: codeOutputFieldUnknown, Description: "$<id>.output.<field> names a field that the output_format of the node does not have"},
 	} {
 		if !seen[c.Code] {
 			codes = append(codes, c)

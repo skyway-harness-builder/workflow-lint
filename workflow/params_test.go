@@ -221,7 +221,7 @@ func TestManifestIncludesParamsAndLocalLintCodes(t *testing.T) {
 	for _, c := range m.LintCodes {
 		codes[c.Code] = true
 	}
-	for _, code := range []string{string(CodeParamInvalid), string(CodeTemplateUndeclared), string(CodeInvokeParamMissing), string(CodeInvokeParamType)} {
+	for _, code := range []string{string(CodeParamInvalid), string(CodeTemplateUndeclared), string(CodeInvokeParamMissing), string(CodeInvokeParamType), codeOutputFieldUnknown} {
 		if !codes[code] {
 			t.Fatalf("manifest missing lint code %s", code)
 		}
