@@ -366,3 +366,19 @@ func TestRun_sharedScriptWarns(t *testing.T) {
 		}
 	}
 }
+
+// SKY-WF-123 is an error when the output_format rules the field out, and a
+// warning when it only does not name it.
+func TestRun_unknownOutputField(t *testing.T) {
+	for extra, want := range map[string]int{"": 0, `, "additionalProperties": false`: 1} {
+		file := filepath.Join(t.TempDir(), "workflow.sky")
+		src := "⊕meta⊕\nname = \"w\"\n⊕⊕\n\n§plan§\noutput_format = {\"type\": \"object\", \"properties\": {\"title\": {}}" + extra +
+			"}\n§§\n\n∆plan∆\nplan it\n∆∆\n\n§r§\ndepends_on = [\"plan\"]\n§§\n\n∆r∆\nread $plan.output.titel\n∆∆\n"
+		if err := os.WriteFile(file, []byte(src), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if code, got := runStdout(t, file); code != want || strings.Count(got, "SKY-WF-") != 1 || !strings.Contains(got, "SKY-WF-123") {
+			t.Errorf("%q: exit = %d, output = %q; want %d with only SKY-WF-123", extra, code, got, want)
+		}
+	}
+}
